@@ -139,8 +139,10 @@ pub fn scan_disk(threads: usize) -> Vec<Listing> {
 fn scan_with(root: &[u8], threads: usize, disk: bool, external: bool) -> Vec<Listing> {
     raise_fd_limit();
     let fd = if blocked_scan(root, external) { -1 } else { CString::new(root).map_or(-1, |c| unsafe { libc::open(c.as_ptr(), OPEN_DIR) }) };
-    // Paths are only tracked when there is something to skip.
-    let path = if external { Some(root.to_vec()) } else { tracked_path(root) };
+    // Paths are only tracked when there is something to skip. The internal
+    // index never descends into /Volumes, so a mounted disk's folders are
+    // not tracked for it (the disk has its own index).
+    let path = if external { Some(root.to_vec()) } else if disk { tracked_path(root, false) } else { tracked_path(root, true) };
     let mut l = Listing { id: 0, names: Vec::new(), ents: Vec::new() };
     if fd >= 0 {
         if disk {
@@ -242,9 +244,14 @@ fn descend<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, mut l: Listing, ct
         e.kind &= !MAYBE_EMPTY;
         if e.kind & 3 == KIND_DIR && e.kind & FLAG_MOUNT == 0 {
             let name = &l.names[e.name_off as usize..e.name_off as usize + e.name_len as usize];
+            // The internal index stops at /Volumes: a mounted disk's folders
+            // are not its, and are not tracked as skipped for want of access.
+            if ctx.disk && path.as_deref() == Some(b"/Volumes") {
+                continue;
+            }
             let child_path = path.as_ref().and_then(|p| {
                 let child = crate::live::join(p, name);
-                if ctx.external { Some(child) } else { tracked_path(&child) }
+                if ctx.external { Some(child) } else { tracked_path(&child, ctx.disk) }
             });
             if child_path.as_deref().is_some_and(|p| blocked_scan(p, ctx.external)) {
                 continue;
@@ -285,8 +292,11 @@ pub fn external_volume(path: &[u8]) -> bool {
     path.strip_prefix(b"/Volumes/").is_some_and(|name| !name.is_empty() && !name.contains(&b'/'))
 }
 
-fn tracked_path(path: &[u8]) -> Option<Vec<u8>> {
-    (SKIP.get().is_some_and(|v| !v.is_empty()) || !EXCLUDED.read().unwrap().is_empty() || path == b"/" || path == b"/Volumes").then(|| path.to_vec())
+fn tracked_path(path: &[u8], disk: bool) -> Option<Vec<u8>> {
+    // What the internal crawl skips for want of access is not recorded below
+    // /Volumes: an unmounted disk's folders there are never opened.
+    let track = |p: &[u8]| !disk || !p.starts_with(b"/Volumes/");
+    (SKIP.get().is_some_and(|v| !v.is_empty()) || !EXCLUDED.read().unwrap().is_empty() || path == b"/" || path == b"/Volumes").then(|| path.to_vec()).filter(|_| track(path))
 }
 
 fn blocked_scan(path: &[u8], external: bool) -> bool {

@@ -36,6 +36,8 @@ final class StoragePermissions: ObservableObject {
     @Published var internalEntries: Int?
     @Published var internalUpdated: Date?
     @Published private(set) var automatic = true
+    /// The engine's own setting: false until it answers with one (an older engine).
+    @Published private(set) var automaticActive = false
     @Published private(set) var excludedFolders: [String] = []
     @Published private(set) var supportsSettings = false
     @Published var error: String?
@@ -90,9 +92,12 @@ final class StoragePermissions: ObservableObject {
             internalEntries = internalIndex["entries"] as? Int
             internalUpdated = (internalIndex["updated_at"] as? NSNumber).flatMap { $0.doubleValue > 0 ? Date(timeIntervalSince1970: $0.doubleValue) : nil }
             internalCompleted = (internalIndex["indexed_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+            if let active = internalIndex["automatic"] as? Bool {
+                automaticActive = true
+                automatic = active
+            } else { automaticActive = false }
             if let settings = response["settings"] as? [String: Any] {
                 supportsSettings = true
-                automatic = settings["automatic"] as? Bool ?? true
                 excludedFolders = settings["excluded"] as? [String] ?? []
             } else { supportsSettings = false }
             var rows: [StorageVolume] = []
@@ -242,8 +247,10 @@ struct StorageSettingsView: View {
                         .labelsHidden().toggleStyle(.switch)
                         .disabled(permissions.busy || !permissions.supportsSettings)
                 }
-                SettingsNote(L("内置硬盘随文件变化更新；外置磁盘和网络磁盘通过“更新索引”更新。"))
-                if !permissions.supportsSettings && !permissions.busy && permissions.fullAccess != nil {
+                SettingsNote(permissions.automatic
+                    ? L("文件新增、删除或改名后，搜索结果会在几秒内自动更新。")
+                    : L("已暂停自动更新，搜索结果保持暂停时的内容；重新开启后会补上期间的改动。"))
+                if (!permissions.supportsSettings || !permissions.automaticActive) && !permissions.busy && permissions.fullAccess != nil {
                     HStack {
                         SettingsNote(L("当前搜索引擎需要重新载入，才能使用新的索引设置。"))
                         Spacer()
@@ -284,7 +291,10 @@ struct StorageSettingsView: View {
             }
             VStack(spacing: 0) {
                 diskRow(L("内置硬盘"), path: "/", symbol: "internaldrive",
-                    status: permissions.internalBuilding ? L("正在更新…") : permissions.internalUpdated == nil ? L("尚未就绪") : permissions.automatic ? L("实时更新") : L("已暂停自动更新"),
+                    status: permissions.internalBuilding ? L("正在更新…")
+                        : permissions.internalUpdated == nil ? L("尚未就绪")
+                        : !permissions.automaticActive ? L("需要重新载入")
+                        : permissions.automatic ? L("实时更新") : L("已暂停自动更新"),
                     entries: permissions.internalEntries, updated: permissions.internalUpdated ?? permissions.internalCompleted)
                 ForEach(permissions.volumes) { volume in
                     Divider()

@@ -76,6 +76,8 @@
 "已建立索引" = "Indexed";
 "已建立索引 · %@ 项" = "Indexed · %@ items";
 "已暂停自动更新" = "Automatic updates paused";
+"已暂停自动更新，搜索结果保持暂停时的内容；重新开启后会补上期间的改动。" = "Automatic updates are paused; results stay as they were. Turning them back on catches up on what changed.";
+"需要重新载入" = "Reload needed";
 "已选择" = "Selected";
 "应用" = "Applications";
 "应用程序" = "Application";
@@ -108,12 +110,16 @@
 "操作失败，请重试。" = "The operation failed. Please try again.";
 "改为升序" = "Sort Ascending";
 "改为降序" = "Sort Descending";
+"升序" = "Ascending";
+"降序" = "Descending";
+"新搜索和下次打开时使用此排序；点击结果列表的表头或工具栏排序按钮也会同步更新。" = "Used for new searches and the next launch. Changing a column header or the toolbar sort button also updates it.";
 "文件" = "File";
 "文件从大到小" = "Largest First";
 "文件名" = "Filename";
 "文件名的正则表达式不正确，请检查后重试。" = "The filename regular expression is invalid. Check it and try again.";
 "文件后缀" = "Extensions";
 "文件后缀，多个用逗号分隔" = "File extensions, separated by commas";
+"文件新增、删除或改名后，搜索结果会在几秒内自动更新。" = "New, deleted, or renamed files show up in results within seconds.";
 "文件大小" = "File Size";
 "文件大小请输入有效的非负数。" = "Enter a valid, nonnegative file size.";
 "文件夹" = "Folder";

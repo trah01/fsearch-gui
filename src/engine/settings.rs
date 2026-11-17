@@ -55,13 +55,17 @@ impl Engine {
             .and_then(|_| std::fs::rename(&temporary, self.s.dir.join("index-settings.json")))
             .map_err(|e| format!("无法保存索引设置：{e}"))?;
         let resume = !current.automatic && settings.automatic;
+        let pause = current.automatic && !settings.automatic;
         *walk::EXCLUDED.write().unwrap() = settings.excluded.iter().map(|path| path.as_os_str().as_bytes().to_vec()).collect();
         self.s.automatic.store(settings.automatic, Ordering::Release);
         *current = settings;
-        if resume {
+        // Pausing keeps the last applied event id (and the saved index as it
+        // is); resuming replays from that id, picking up what changed meanwhile.
+        if pause || resume {
             let since = self.s.live.read().unwrap().as_ref().map_or(0, |live| live.event_id);
             self.s.watch(since);
         }
+        drop(current);
         let _ = self.s.wake.send(Vec::new());
         Ok(())
     }

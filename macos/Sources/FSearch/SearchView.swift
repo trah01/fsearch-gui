@@ -164,9 +164,37 @@ struct SearchView: View {
                 }
             }
             directoriesFirstButton.fixedSize()
+            sortButton.fixedSize()
         }
         .frame(height: 44)
         .padding(.horizontal, 12).padding(.vertical, 6)
+    }
+
+    private var sortButton: some View {
+        PopupButton(actions: sortActions) {
+            Text(model.sort.map { "\($0.column.title) \($0.ascending ? "↑" : "↓")" } ?? L("按相关性"))
+        }
+        .filterChip(active: model.sort != nil)
+        .help(L("对全部结果排序"))
+        .accessibilityLabel(L("排序"))
+    }
+
+    private var sortActions: [PopupAction] {
+        var actions = [PopupAction(L("相关性"), selected: model.sort == nil) { model.setSort(nil) }, .separator]
+        actions += SearchSettings.sortColumns.map { column in
+            PopupAction(column.title, selected: model.sort?.column == column) {
+                let ascending = model.sort?.column == column
+                    ? !(model.sort?.ascending ?? true)
+                    : SearchSettings.defaultAscending(for: column)
+                model.setSort(ResultSort(column: column, ascending: ascending))
+            }
+        }
+        if let sort = model.sort {
+            actions += [.separator, PopupAction(sort.ascending ? L("改为降序") : L("改为升序")) {
+                model.setSort(ResultSort(column: sort.column, ascending: !sort.ascending))
+            }]
+        }
+        return actions
     }
 
     private var filterChoices: some View {

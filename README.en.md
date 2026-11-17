@@ -21,9 +21,9 @@ The interface is available in English and Simplified Chinese, with automatic sys
 - **Instant search**: Search as you type, with fuzzy matching and typo tolerance. Leave the search field empty to browse indexed files.
 - **Categories and locations**: Browse documents, images, videos, audio, applications, and folders in the sidebar. Search this Mac, a specific folder, or indexed mounted drives.
 - **Advanced filters**: Use the button at the end of the search field to combine filename matching, file type, custom extensions, size ranges, modification time, and search location. Changes take effect when you click Apply.
-- **Result browsing**: Switch between list and grid views. Sort by relevance, name, size, or modification time, with an optional folders-first setting. Filtering and sorting apply to all matching results.
+- **Result browsing**: Switch between list and grid views. Sort by relevance, name, kind, size, or modification time, with an optional folders-first setting. The sort order is remembered and can also be set as the default in Settings. Filtering and sorting apply to all matching results.
 - **File actions**: Double-click to open a file or press Space for Quick Look. Copy selected files for pasting into other apps, or drag them directly into another app. The details panel also provides file information, path copying, Reveal in Finder, and opening the containing folder in Terminal.
-- **Drive indexing**: Automatically track file changes on internal storage. Authorize and update external and network drives individually, and exclude folders you do not want to search.
+- **Drive indexing**: Track file changes on internal storage automatically (pause it in Settings). External and network drives keep their own indexes, authorized and updated individually, and folders you do not want to search can be excluded.
 - **Appearance and shortcuts**: Follow the system appearance or choose light or dark mode, select an accent color, adjust row spacing, set a global search shortcut, and launch at login.
 - **English and Chinese**: Detect the system language automatically or select English or Simplified Chinese in Settings → Appearance → Language.
 - **In-app updates**: Check for new versions in About, with automatic checks and background downloads. Install and restart to use the new version.

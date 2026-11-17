@@ -179,7 +179,7 @@ impl VolumeIndexes {
     }
 }
 
-pub(crate) fn scope_for_volume(q: &mut Query, root: &[u8]) -> bool {
+pub fn scope_for_volume(q: &mut Query, root: &[u8]) -> bool {
     let within = |path: &[u8], parent: &[u8]| parent == b"/" || (path.starts_with(parent) && (path.len() == parent.len() || path[parent.len()] == b'/'));
     match &q.scope {
         Some(scope) if within(scope, root) => true,

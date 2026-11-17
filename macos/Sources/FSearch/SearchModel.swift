@@ -67,7 +67,9 @@ final class SearchModel: ObservableObject {
     private var positions = ResultRowLookup()
     private var resultsStore: SearchResultsStore?
     private var modeSubscription: AnyCancellable?
-    private var defaultsSubscription: AnyCancellable?
+    private var scopeSubscription: AnyCancellable?
+    private var sortSubscription: AnyCancellable?
+    private var directoriesSubscription: AnyCancellable?
     private var rememberSubscription: AnyCancellable?
     private var pageTask: Task<Void, Never>?
     private var pageRequest: [String: Any]?
@@ -92,7 +94,7 @@ final class SearchModel: ObservableObject {
         let settings = SearchSettings.shared
         loadingMode = settings.loadingMode
         scope = settings.defaultScope
-        sort = settings.defaultSort.sort
+        sort = settings.sort
         directoriesFirst = settings.directoriesFirst
         if settings.rememberFilters, let saved = UserDefaults.standard.dictionary(forKey: "FSearch.savedFilters") {
             scope = saved["scope"] as? String ?? scope
@@ -105,21 +107,23 @@ final class SearchModel: ObservableObject {
                (try? filters.requestFields()) != nil {
                 advancedFilters = filters
             }
-            if let column = ResultColumn(rawValue: saved["sort"] as? String ?? "") {
-                sort = ResultSort(column: column, ascending: saved["ascending"] as? Bool ?? true)
-            } else { sort = nil }
-            directoriesFirst = saved["directoriesFirst"] as? Bool ?? directoriesFirst
         }
         modeSubscription = SearchSettings.shared.$loadingMode.dropFirst().receive(on: RunLoop.main).sink { [weak self] mode in
             self?.changeLoadingMode(mode)
         }
-        defaultsSubscription = NotificationCenter.default.publisher(for: .searchDefaultsChanged).sink { [weak self] _ in
-            guard let self else { return }
-            self.scope = settings.defaultScope
-            self.sort = settings.defaultSort.sort
-            self.directoriesFirst = settings.directoriesFirst
-            self.saveFilterPreferences()
-            self.schedule(immediate: true)
+        scopeSubscription = settings.$defaultScope.dropFirst().receive(on: RunLoop.main).sink { [weak self] scope in
+            guard let self, self.scope != scope else { return }
+            self.scope = scope
+        }
+        sortSubscription = settings.$sort.dropFirst().receive(on: RunLoop.main).sink { [weak self] sort in
+            guard let self, self.sort != sort else { return }
+            self.sort = sort
+            self.resort()
+        }
+        directoriesSubscription = settings.$directoriesFirst.dropFirst().receive(on: RunLoop.main).sink { [weak self] enabled in
+            guard let self, self.directoriesFirst != enabled else { return }
+            self.directoriesFirst = enabled
+            self.resort()
         }
         rememberSubscription = settings.$rememberFilters.dropFirst().receive(on: RunLoop.main).sink { [weak self] enabled in
             if enabled { self?.saveFilterPreferences() }
@@ -132,9 +136,7 @@ final class SearchModel: ObservableObject {
         UserDefaults.standard.set([
             "scope": scope, "category": category.rawValue, "extensions": extensions,
             "time": timeFilter.rawValue, "size": sizeFilter.rawValue,
-            "advanced": (try? JSONEncoder().encode(advancedFilters)) ?? Data(),
-            "sort": sort?.column.rawValue ?? "", "ascending": sort?.ascending ?? true,
-            "directoriesFirst": directoriesFirst
+            "advanced": (try? JSONEncoder().encode(advancedFilters)) ?? Data()
         ], forKey: "FSearch.savedFilters")
     }
 
@@ -173,15 +175,17 @@ final class SearchModel: ObservableObject {
     }
     func row(for path: String) -> Int? { positions[path] }
 
-    func setSort(_ sort: ResultSort) {
+    func setSort(_ sort: ResultSort?) {
         guard self.sort != sort else { return }
         self.sort = sort
+        SearchSettings.shared.setSort(sort)
         resort()
     }
 
     func setDirectoriesFirst(_ enabled: Bool) {
         guard directoriesFirst != enabled else { return }
         directoriesFirst = enabled
+        SearchSettings.shared.directoriesFirst = enabled
         resort()
     }
 
@@ -221,12 +225,6 @@ final class SearchModel: ObservableObject {
                 }
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
-    }
-
-    func useRelevanceSort() {
-        guard sort != nil else { return }
-        sort = nil
-        resort()
     }
 
     private func publish(_ snapshot: ResultsSnapshot, scrollToTop: Bool = false) {

@@ -9,7 +9,7 @@ use crate::live::{Applied, Live};
 use crate::query::{Query, Searcher};
 use crate::walk::{self, KIND_DIR, Listing, NONE, RawEnt};
 use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -78,6 +78,10 @@ pub struct Status {
     pub full_disk_access: bool,
     /// Writes the index files (false: following another process's).
     pub owner: bool,
+    /// When the index last caught up with the disk (a wall-clock second).
+    pub synced_at: u32,
+    /// Watching for changes (the automatic-update setting).
+    pub automatic: bool,
 }
 
 /// A folder listed on its own on the first run (see `Shared::with_names`).
@@ -409,6 +413,27 @@ impl Engine {
     /// Desktop lists include every matching entry in one response.
     pub fn search_all(&self, query: &Query) -> Result<Vec<Found>, String> {
         let query = &self.configured_query(query);
+        // A disk's own index serves it (searched once, not followed by the
+        // whole-disk index), so a search scoped to a connected disk reads
+        // that index only.
+        let external = self.s.volumes.active();
+        let volumes = external.iter().filter(|(root, _)| crate::volumes::scope_for_volume(&mut query.clone(), root.as_os_str().as_bytes()))
+            .map(|(_, live)| live.clone()).collect::<Vec<_>>();
+        if !volumes.is_empty() {
+            let mut inside = query.clone();
+            inside.scope = None;
+            let mut found = Vec::new();
+            for live in volumes {
+                found.extend((Searcher { live: &live }).search(&inside).into_iter().map(|hit| {
+                    let i = hit.idx as usize;
+                    let mut bytes = Vec::new();
+                    live.base.path(i, &mut bytes);
+                    Found { path: PathBuf::from(std::ffi::OsString::from_vec(bytes)), kind: live.base.kind(i),
+                        size: live.base.size_of(i), mtime: live.base.mtime(i), score: hit.score }
+                }));
+            }
+            return Ok(found);
+        }
         if !query.tokens.is_empty() {
             // Reuse indexed candidate selection, name-score caching and the
             // search pool. Browsing would reconstruct and match every path,
@@ -535,6 +560,8 @@ impl Engine {
             content_pending: self.s.content_pending.load(Ordering::Relaxed),
             full_disk_access: walk::SKIP.get().is_none(),
             owner: self.s.owner(),
+            synced_at: l.as_ref().map_or(0, |l| l.synced_at),
+            automatic: self.s.automatic.load(Ordering::Acquire),
         }
     }
 
@@ -566,6 +593,7 @@ impl Engine {
             status["updated_at"] = serde_json::json!(live.synced_at);
             status["entries"] = serde_json::json!((live.base.n + live.over.len()).saturating_sub(live.dead_count));
         }
+        status["automatic"] = serde_json::json!(self.s.automatic.load(Ordering::Acquire));
         status
     }
 
@@ -656,7 +684,7 @@ impl Shared {
     }
 
     /// (Re)start the FSEvents stream from `since`, replacing any old one.
-    fn watch(&self, since: u64) {
+    pub(super) fn watch(&self, since: u64) {
         self.replaying.store(true, Ordering::Relaxed);
         self.since.store(since, Ordering::Relaxed);
         let n = self.streams.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1299,6 +1327,12 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
             }
         }
         if !shared.owner() {
+            continue;
+        }
+        // Paused, the index is not rewritten: the event id it was saved with
+        // is what resuming replays from.
+        if !shared.automatic.load(Ordering::Acquire) {
+            shared.save_requested.store(false, Ordering::Relaxed);
             continue;
         }
         let (pending, stale) = {

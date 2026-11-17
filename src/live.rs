@@ -222,6 +222,12 @@ impl Live {
             f.blocked = true;
             return f;
         }
+        // The internal index stops at /Volumes: a mounted disk's folders are
+        // its own index's (or nobody's), however their events arrive.
+        if f.path.starts_with(b"/Volumes/") {
+            f.blocked = true;
+            return f;
+        }
         if recursive {
             if f.path != b"/" {
                 f.attrs = lstat(&f.path);
@@ -393,7 +399,7 @@ impl Live {
         use rayon::prelude::*;
         let idx = &self.base;
         let de = idx.dir_entries();
-        let check = |p: &[u8]| !walk::blocked(p) && lstat(p).is_some_and(|o| o.mtime >= since);
+        let check = |p: &[u8]| !walk::blocked(p) && !p.starts_with(b"/Volumes/") && lstat(p).is_some_and(|o| o.mtime >= since);
         let pool = stat_pool();
         let mut out: Vec<Vec<u8>> = pool.install(|| {
             (1..idx.d)
@@ -583,6 +589,17 @@ mod tests {
         assert_eq!(live.over.keys().filter(|k| k.starts_with(&root)).map(rel).collect::<Vec<_>>(), ["/swap"]);
         live.trees.sort();
         assert_eq!(live.trees.iter().map(rel).collect::<Vec<_>>(), ["/sub", "/swap"]);
+    }
+
+    /// The internal index stops at /Volumes: no event there lists a folder,
+    /// so an unmounted disk's stale folders are never recorded as skipped.
+    #[test]
+    fn volumes_not_fetched() {
+        let live = Live::new(Index::build(vec![Listing::default()], 0, 0, b""));
+        for (path, recursive) in [(&b"/Volumes/disk"[..], false), (b"/Volumes", true)] {
+            let f = live.fetch(path, recursive);
+            assert!(f.blocked && f.listing.is_none() && f.attrs.is_none() && f.scans.is_empty());
+        }
     }
 
     /// A recursive event on a mount point (/dev here) doesn't crawl the

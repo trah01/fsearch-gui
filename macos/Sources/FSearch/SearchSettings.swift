@@ -1,51 +1,36 @@
 import AppKit
 import SwiftUI
 
-extension Notification.Name {
-    static let searchDefaultsChanged = Notification.Name("FSearch.searchDefaultsChanged")
-}
-
 enum ResultLoadingMode: String, CaseIterable, Identifiable {
     case onDemand = "on-demand", full = "full"
     var id: String { rawValue }
     var title: String { self == .onDemand ? L("滚动时继续加载") : L("一次加载全部") }
 }
 
-enum DefaultSearchSort: String, CaseIterable, Identifiable {
-    case relevance, name, modified, size
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .relevance: return L("相关性")
-        case .name: return L("文件名")
-        case .modified: return L("最近修改")
-        case .size: return L("文件从大到小")
-        }
-    }
-    var sort: ResultSort? {
-        switch self {
-        case .relevance: return nil
-        case .name: return ResultSort(column: .name, ascending: true)
-        case .modified: return ResultSort(column: .modified, ascending: false)
-        case .size: return ResultSort(column: .size, ascending: false)
-        }
-    }
-}
-
 final class SearchSettings: ObservableObject {
     static let shared = SearchSettings()
     private static let modeKey = "FSearch.resultLoadingMode"
+    private static let sortColumnKey = "FSearch.default.sortColumn"
+    private static let sortAscendingKey = "FSearch.default.sortAscending"
+    static let sortColumns: [ResultColumn] = [.name, .kind, .size, .modified]
+
     @Published var loadingMode: ResultLoadingMode {
         didSet { UserDefaults.standard.set(loadingMode.rawValue, forKey: Self.modeKey) }
     }
     @Published var defaultScope: String {
-        didSet { saveDefault(defaultScope, key: "scope") }
+        didSet { UserDefaults.standard.set(defaultScope, forKey: "FSearch.default.scope") }
     }
-    @Published var defaultSort: DefaultSearchSort {
-        didSet { saveDefault(defaultSort.rawValue, key: "sort") }
+    /// The sort used by every new search and restored on the next launch.
+    /// Header clicks and the sort menu write here too, so the choice sticks.
+    @Published private(set) var sort: ResultSort? {
+        didSet {
+            let defaults = UserDefaults.standard
+            defaults.set(sort?.column.rawValue ?? "", forKey: Self.sortColumnKey)
+            defaults.set(sort?.ascending ?? true, forKey: Self.sortAscendingKey)
+        }
     }
     @Published var directoriesFirst: Bool {
-        didSet { saveDefault(directoriesFirst, key: "directoriesFirst") }
+        didSet { UserDefaults.standard.set(directoriesFirst, forKey: "FSearch.default.directoriesFirst") }
     }
     @Published var rememberFilters: Bool {
         didSet { UserDefaults.standard.set(rememberFilters, forKey: "FSearch.rememberFilters") }
@@ -55,14 +40,49 @@ final class SearchSettings: ObservableObject {
         let defaults = UserDefaults.standard
         loadingMode = ResultLoadingMode(rawValue: defaults.string(forKey: Self.modeKey) ?? "") ?? .onDemand
         defaultScope = defaults.string(forKey: "FSearch.default.scope") ?? ""
-        defaultSort = DefaultSearchSort(rawValue: defaults.string(forKey: "FSearch.default.sort") ?? "") ?? .relevance
         directoriesFirst = defaults.bool(forKey: "FSearch.default.directoriesFirst")
         rememberFilters = defaults.bool(forKey: "FSearch.rememberFilters")
+        sort = Self.loadSort(defaults)
     }
 
-    private func saveDefault(_ value: Any, key: String) {
-        UserDefaults.standard.set(value, forKey: "FSearch.default.\(key)")
-        NotificationCenter.default.post(name: .searchDefaultsChanged, object: nil)
+    func setSort(_ value: ResultSort?) {
+        guard sort != value else { return }
+        sort = value
+    }
+
+    /// Newest/largest first by default; names and kinds read naturally ascending.
+    static func defaultAscending(for column: ResultColumn) -> Bool {
+        switch column {
+        case .size, .modified, .created: return false
+        default: return true
+        }
+    }
+
+    private static func loadSort(_ defaults: UserDefaults) -> ResultSort? {
+        let sort: ResultSort?
+        if defaults.object(forKey: sortColumnKey) != nil {
+            let raw = defaults.string(forKey: sortColumnKey) ?? ""
+            sort = ResultColumn(rawValue: raw).map {
+                ResultSort(column: $0, ascending: defaults.object(forKey: sortAscendingKey) as? Bool ?? defaultAscending(for: $0))
+            }
+        } else if defaults.bool(forKey: "FSearch.rememberFilters"),
+                  let saved = defaults.dictionary(forKey: "FSearch.savedFilters"),
+                  let raw = saved["sort"] as? String {
+            // Carry over the sort saved by the previous "remember filters" option.
+            sort = ResultColumn(rawValue: raw).map {
+                ResultSort(column: $0, ascending: saved["ascending"] as? Bool ?? true)
+            }
+        } else {
+            switch defaults.string(forKey: "FSearch.default.sort") {
+            case "name": sort = ResultSort(column: .name, ascending: true)
+            case "modified": sort = ResultSort(column: .modified, ascending: false)
+            case "size": sort = ResultSort(column: .size, ascending: false)
+            default: sort = nil
+            }
+        }
+        defaults.set(sort?.column.rawValue ?? "", forKey: sortColumnKey)
+        defaults.set(sort?.ascending ?? true, forKey: sortAscendingKey)
+        return sort
     }
 
     func chooseDefaultFolder() {
@@ -92,10 +112,20 @@ struct SearchSettingsView: View {
                     }.fixedSize()
                 }
                 SettingsRow(L("默认排序")) {
-                    Picker(L("默认排序"), selection: $settings.defaultSort) {
-                        ForEach(DefaultSearchSort.allCases) { Text($0.title).tag($0) }
-                    }.labelsHidden().frame(width: 180)
+                    HStack(spacing: 8) {
+                        Picker(L("默认排序"), selection: sortColumn) {
+                            Text(L("相关性")).tag(ResultColumn?.none)
+                            ForEach(SearchSettings.sortColumns, id: \.self) { column in
+                                Text(column.title).tag(ResultColumn?.some(column))
+                            }
+                        }.labelsHidden().frame(width: 130)
+                        Picker(L("排序方向"), selection: sortAscending) {
+                            Text(L("升序")).tag(true)
+                            Text(L("降序")).tag(false)
+                        }.labelsHidden().frame(width: 90).disabled(settings.sort == nil)
+                    }
                 }
+                SettingsNote(L("新搜索和下次打开时使用此排序；点击结果列表的表头或工具栏排序按钮也会同步更新。"))
                 SettingsRow(L("文件夹优先")) {
                     Toggle(L("文件夹优先"), isOn: $settings.directoriesFirst).labelsHidden().toggleStyle(.switch)
                 }
@@ -116,5 +146,19 @@ struct SearchSettingsView: View {
                     : L("一次显示全部匹配结果，内存占用可能超过 1 GB，不推荐开启。建议选择“滚动时继续加载”。"))
             }
         }
+    }
+
+    private var sortColumn: Binding<ResultColumn?> {
+        Binding(get: { settings.sort?.column }, set: { column in
+            guard let column else { settings.setSort(nil); return }
+            settings.setSort(ResultSort(column: column, ascending: SearchSettings.defaultAscending(for: column)))
+        })
+    }
+
+    private var sortAscending: Binding<Bool> {
+        Binding(get: { settings.sort?.ascending ?? true }, set: { ascending in
+            guard let column = settings.sort?.column else { return }
+            settings.setSort(ResultSort(column: column, ascending: ascending))
+        })
     }
 }
