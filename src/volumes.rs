@@ -1,4 +1,4 @@
-//! Independently saved, explicitly built indexes for individual mounted disks.
+//! Independently saved indexes for mounted disks and explicitly refreshed folders.
 
 use crate::engine::Found;
 use crate::index::Index;
@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::hash::{Hash, Hasher};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -84,9 +85,43 @@ impl VolumeIndexes {
     pub fn rebuild(&self, path: &Path) -> Result<(), String> {
         let id = validate(path)?;
         self.check_access(path)?;
+        self.schedule(path, id, false)
+    }
+
+    pub(crate) fn rebuild_folder(&self, path: &Path) -> Result<(), String> {
+        let (path, id) = folder_target(path)?;
+        self.schedule(&path, id, true)
+    }
+
+    pub(crate) fn folder_status(&self, path: &Path) -> Result<Value, String> {
+        let (_, id) = folder_target(path)?;
+        let state = self.state.lock().unwrap();
+        let job = state.jobs.get(&id);
+        Ok(json!({
+            "ok": true,
+            "building": job.is_some_and(|s| s == "building"),
+            "error": job.filter(|s| s.as_str() != "building"),
+            "ready": state.indexes.contains_key(&id),
+        }))
+    }
+
+    pub(crate) fn folder_index(&self, scope: Option<&[u8]>) -> Option<Arc<Live>> {
+        let path = Path::new(std::ffi::OsStr::from_bytes(scope?));
+        {
+            let state = self.state.lock().unwrap();
+            if !state.records.iter().any(|record| record.path == path && record.id.starts_with("folder-")) {
+                return None;
+            }
+        }
+        let (_, id) = folder_target(path).ok()?;
+        self.state.lock().unwrap().indexes.get(&id).cloned()
+    }
+
+    fn schedule(&self, path: &Path, id: String, folder: bool) -> Result<(), String> {
         {
             let mut state = self.state.lock().unwrap();
             if state.jobs.get(&id).is_some_and(|s| s == "building") {
+                if folder { return Ok(()) }
                 return Err("此磁盘正在建立索引。".into());
             }
             state.jobs.insert(id.clone(), "building".into());
@@ -95,7 +130,7 @@ impl VolumeIndexes {
         let path = path.to_path_buf();
         let worker_id = id.clone();
         if let Err(error) = std::thread::Builder::new().name("fsearch-volume-index".into()).spawn(move || {
-            let result = this.build(&path, &worker_id);
+            let result = this.build(&path, &worker_id, folder);
             let mut state = this.state.lock().unwrap();
             match result {
                 Ok(()) => { state.jobs.remove(&worker_id); }
@@ -108,8 +143,13 @@ impl VolumeIndexes {
         Ok(())
     }
 
-    fn build(&self, path: &Path, id: &str) -> Result<(), String> {
+    fn build(&self, path: &Path, id: &str, folder: bool) -> Result<(), String> {
         let root = path.as_os_str().as_bytes();
+        let scanned = if folder {
+            walk::scan_folder(root, 4).map_err(|e| format!("无法扫描此文件夹：{e}"))?
+        } else {
+            walk::scan_external(root, 4)
+        };
         let components: Vec<_> = root.split(|&b| b == b'/').filter(|p| !p.is_empty()).collect();
         let shift = components.len() as u32;
         let mut listings: Vec<_> = components.iter().enumerate().map(|(i, name)| Listing {
@@ -117,18 +157,22 @@ impl VolumeIndexes {
             names: name.to_vec(),
             ents: vec![RawEnt { name_off: 0, name_len: name.len() as u16, kind: KIND_DIR, size: 0, mtime: 0, child: i as u32 + 1 }],
         }).collect();
-        for mut listing in walk::scan_external(root, 4) {
+        for mut listing in scanned {
             listing.id += shift;
             for entry in listing.ents.iter_mut().filter(|e| e.child != NONE) { entry.child += shift; }
             listings.push(listing);
         }
-        // A removed/replaced disk must never overwrite its previous good index.
-        if validate(path)? != id { return Err("磁盘已断开或发生变化，请重新选择磁盘。".into()); }
-        std::fs::read_dir(path).map_err(|e| format!("磁盘读取中断：{e}"))?;
+        // Keep the previous index if the scan target was replaced or disconnected.
+        if folder {
+            if folder_target(path)?.1 != id { return Err("文件夹已移动或发生变化，请重新选择文件夹。".into()); }
+        } else {
+            if validate(path)? != id { return Err("磁盘已断开或发生变化，请重新选择磁盘。".into()); }
+            std::fs::read_dir(path).map_err(|e| format!("磁盘读取中断：{e}"))?;
+        }
         let index = Index::build(listings, 0, crate::query::now_secs(), self.home.as_bytes());
         let file = self.dir.join(format!("{id}.bin"));
         index.save(&file).map_err(|e| e.to_string())?;
-        let index = Index::load(&file).ok_or("无法载入新建的磁盘索引。")?;
+        let index = Index::load(&file).ok_or("无法载入新建的索引。")?;
         let record = Record { id: id.into(), path: path.into(), entries: index.n.saturating_sub(shift as usize), indexed_at: crate::query::now_secs() as u64 };
         let mut state = self.state.lock().unwrap();
         let mut records = state.records.clone();
@@ -179,6 +223,30 @@ impl VolumeIndexes {
     }
 }
 
+fn folder_target(path: &Path) -> Result<(PathBuf, String), String> {
+    if !path.is_absolute() { return Err("请选择完整的文件夹路径。".into()); }
+    let path = std::fs::canonicalize(path).map_err(|e| format!("无法打开此文件夹：{e}"))?;
+    let root = path.as_os_str().as_bytes();
+    let fs = filesystem(root)?;
+    let mount = unsafe { CStr::from_ptr(fs.f_mntonname.as_ptr()) }.to_bytes();
+    if root == b"/" || root == b"/Volumes" || root == mount || walk::is_mount(root) {
+        return Err("请选择磁盘内的文件夹。".into());
+    }
+    let metadata = path.metadata().map_err(|e| format!("无法读取此文件夹：{e}"))?;
+    if !metadata.is_dir() { return Err("请选择有效的文件夹。".into()); }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hasher);
+    metadata.ino().hash(&mut hasher);
+    // A replacement disk at the same mount path must not serve an old snapshot.
+    if walk::external_volume(mount) {
+        match validate(Path::new(std::ffi::OsStr::from_bytes(mount))) {
+            Ok(identity) => identity.hash(&mut hasher),
+            Err(_) => unsafe { CStr::from_ptr(fs.f_mntfromname.as_ptr()) }.to_bytes().hash(&mut hasher),
+        }
+    }
+    Ok((path, format!("folder-{:016x}", hasher.finish())))
+}
+
 pub fn scope_for_volume(q: &mut Query, root: &[u8]) -> bool {
     let within = |path: &[u8], parent: &[u8]| parent == b"/" || (path.starts_with(parent) && (path.len() == parent.len() || path[parent.len()] == b'/'));
     match &q.scope {
@@ -222,10 +290,18 @@ fn validate(path: &Path) -> Result<String, String> {
     }
     // Network filesystems may not have a volume UUID. Their mount source is
     // stable across reconnects, unlike a device number or mount-time fsid.
-    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(cpath.as_ptr(), &mut stat) } != 0 { return Err(std::io::Error::last_os_error().to_string()) }
+    let stat = filesystem(root)?;
     let source = unsafe { CStr::from_ptr(stat.f_mntfromname.as_ptr()) };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.to_bytes().hash(&mut hasher);
     Ok(format!("network-{:016x}", hasher.finish()))
+}
+
+fn filesystem(path: &[u8]) -> Result<libc::statfs, String> {
+    let path = CString::new(path).map_err(|e| e.to_string())?;
+    let mut stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(stat)
 }

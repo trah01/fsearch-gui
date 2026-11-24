@@ -6,8 +6,6 @@ struct SearchSidebar: View {
     @ObservedObject var model: SearchModel
     @ObservedObject private var appearance = AppearanceSettings.shared
     @State private var volumes: [URL] = []
-    private let cloud = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -19,8 +17,10 @@ struct SearchSidebar: View {
                 }
                 section(L("位置"))
                 row(L("这台 Mac"), symbol: "desktopcomputer", selected: model.scope.isEmpty) { model.scope = "" }
-                if FileManager.default.fileExists(atPath: cloud.path) {
-                    row(L("iCloud 云盘"), symbol: "icloud", selected: model.scope == cloud.path) { model.scope = cloud.path }
+                if FileManager.default.fileExists(atPath: SearchModel.cloudPath) {
+                    row(L("iCloud 云盘"), symbol: "icloud", selected: model.scope == SearchModel.cloudPath) {
+                        model.scope = SearchModel.cloudPath
+                    }
                 }
                 ForEach(volumes, id: \.path) { volume in
                     row(volume.lastPathComponent, symbol: "externaldrive", selected: model.scope == volume.path) {

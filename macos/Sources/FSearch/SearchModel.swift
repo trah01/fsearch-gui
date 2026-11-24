@@ -26,7 +26,12 @@ enum FileCategory: String, CaseIterable, Identifiable {
 @MainActor
 final class SearchModel: ObservableObject {
     @Published var query = "" { didSet { schedule() } }
-    @Published var scope = "" { didSet { saveFilterPreferences(); schedule() } }
+    @Published var scope = "" {
+        didSet {
+            if scope != oldValue { folderIndexError = nil; folderIndexRefreshed = false }
+            saveFilterPreferences(); schedule()
+        }
+    }
     @Published var category: FileCategory = .all { didSet { if category != oldValue { saveFilterPreferences(); schedule(immediate: true) } } }
     @Published var extensions = "" { didSet { saveFilterPreferences(); schedule() } }
     @Published var timeFilter: TimeFilter = .any {
@@ -52,6 +57,9 @@ final class SearchModel: ObservableObject {
     @Published private(set) var sorting = false
     @Published private(set) var preparingSort = false
     @Published var error: String?
+    @Published var folderIndexError: String?
+    @Published private(set) var folderIndexRefreshed = false
+    @Published private var refreshingFolderPaths: Set<String> = []
     @Published var searched = false
     @Published private var elapsedMilliseconds: Double?
     var elapsed: String {
@@ -83,6 +91,7 @@ final class SearchModel: ObservableObject {
     private var sortingPrepared = false
     private var snapshotRevision = -1
     private let client: SearchClient
+    private let folderIndexClient = SearchClient()
     private var task: Task<Void, Never>?
     private var generation = 0
     private var queryIsComposing = false
@@ -249,6 +258,55 @@ final class SearchModel: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url { scope = url.path }
     }
 
+    static let cloudPath = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").path
+
+    private var searchScopePath: String? {
+        var path = scope.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.count >= 2, let quote = path.first, (quote == "\"" || quote == "'"), path.last == quote {
+            path = String(path.dropFirst().dropLast())
+        }
+        if path.hasPrefix("file://"), let url = URL(string: path), url.isFileURL { path = url.path }
+        path = (path as NSString).expandingTildeInPath
+        return path.isEmpty ? nil : (path as NSString).standardizingPath
+    }
+
+    var customFolderPath: String? {
+        guard let path = searchScopePath, path != "/", path != "/Volumes", path != Self.cloudPath else { return nil }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        if (try? url.resourceValues(forKeys: [.isVolumeKey]).isVolume) == true { return nil }
+        return path
+    }
+
+    var refreshingFolderIndex: Bool {
+        customFolderPath.map { refreshingFolderPaths.contains($0) } ?? false
+    }
+
+    func refreshFolderIndex() {
+        guard let path = customFolderPath, refreshingFolderPaths.insert(path).inserted else { return }
+        folderIndexRefreshed = false
+        folderIndexError = nil
+        let wasLoadingMore = loadingMore
+        pageTask?.cancel()
+        pageTask = nil
+        loadingMore = false
+        Task {
+            do {
+                try await folderIndexClient.refreshFolderIndex(at: path)
+                refreshingFolderPaths.remove(path)
+                refreshCatalog = true
+                guard customFolderPath == path else { return }
+                folderIndexRefreshed = true
+                schedule(immediate: true)
+            } catch {
+                refreshingFolderPaths.remove(path)
+                guard customFolderPath == path else { return }
+                folderIndexError = error.localizedDescription
+                if wasLoadingMore || hits.isEmpty { loadMore() }
+            }
+        }
+    }
+
     private func schedule(immediate: Bool = false) {
         guard !applyingFilters, !queryIsComposing else { return }
         generation += 1
@@ -311,13 +369,7 @@ final class SearchModel: ObservableObject {
             if category != .folder && category != .application { request["kind"] = "file" }
         }
         request["op"] = "search-all"
-        var path = scope.trimmingCharacters(in: .whitespacesAndNewlines)
-        if path.count >= 2, let quote = path.first, (quote == "\"" || quote == "'"), path.last == quote {
-            path = String(path.dropFirst().dropLast())
-        }
-        if path.hasPrefix("file://"), let url = URL(string: path), url.isFileURL { path = url.path }
-        path = (path as NSString).expandingTildeInPath
-        if !path.isEmpty { request["in"] = (path as NSString).standardizingPath }
+        if let path = searchScopePath { request["in"] = path }
         if category == .custom {
             guard !extensions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 hits = SearchRows()
@@ -409,7 +461,7 @@ final class SearchModel: ObservableObject {
     }
 
     private func loadMore(retry: Bool = false) {
-        guard loadingMode == .onDemand, !busy, !loadingMore, hasMore,
+        guard loadingMode == .onDemand, !busy, !loadingMore, hasMore, !refreshingFolderIndex,
               !pageLoadFailed || retry, let request = pageRequest, let cursor = nextPage else { return }
         let current = generation
         loadingMore = true

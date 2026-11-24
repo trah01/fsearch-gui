@@ -112,9 +112,16 @@ pub struct Listing {
 struct Ctx {
     next_id: AtomicU32,
     out: Vec<Mutex<Vec<Listing>>>,
+    mode: ScanMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Internal,
     /// The whole-disk crawl: counts LISTED, yields to searches.
-    disk: bool,
-    external: bool,
+    Disk,
+    External,
+    Folder,
 }
 
 thread_local! {
@@ -123,32 +130,50 @@ thread_local! {
 
 /// Scan `root` recursively. Listing id 0 is `root` itself.
 pub fn scan(root: &[u8], threads: usize) -> Vec<Listing> {
-    scan_with(root, threads, false, false)
+    scan_with(root, threads, ScanMode::Internal).unwrap()
 }
 
 /// Only an explicit per-disk rebuild may scan the contents of an external disk.
 pub fn scan_external(root: &[u8], threads: usize) -> Vec<Listing> {
-    scan_with(root, threads, false, true)
+    scan_with(root, threads, ScanMode::External).unwrap()
+}
+
+/// Explicit folder scans respect exclusions and use the access macOS grants
+/// for this request, independently of the background crawl's privacy skips.
+pub(crate) fn scan_folder(root: &[u8], threads: usize) -> std::io::Result<Vec<Listing>> {
+    scan_with(root, threads, ScanMode::Folder)
 }
 
 /// The first run's crawl of the whole disk (see `LISTED`, `HOLD`).
 pub fn scan_disk(threads: usize) -> Vec<Listing> {
-    scan_with(b"/", threads, true, false)
+    scan_with(b"/", threads, ScanMode::Disk).unwrap()
 }
 
-fn scan_with(root: &[u8], threads: usize, disk: bool, external: bool) -> Vec<Listing> {
+fn scan_with(root: &[u8], threads: usize, mode: ScanMode) -> std::io::Result<Vec<Listing>> {
     raise_fd_limit();
-    let fd = if blocked_scan(root, external) { -1 } else { CString::new(root).map_or(-1, |c| unsafe { libc::open(c.as_ptr(), OPEN_DIR) }) };
+    let blocked = blocked_scan(root, mode);
+    if mode == ScanMode::Folder && blocked {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "此文件夹已被排除。"));
+    }
+    let fd = if blocked { -1 } else { CString::new(root).map_or(-1, |c| unsafe { libc::open(c.as_ptr(), OPEN_DIR) }) };
+    if mode == ScanMode::Folder && fd < 0 { return Err(std::io::Error::last_os_error()); }
     // Paths are only tracked when there is something to skip. The internal
     // index never descends into /Volumes, so a mounted disk's folders are
     // not tracked for it (the disk has its own index).
-    let path = if external { Some(root.to_vec()) } else if disk { tracked_path(root, false) } else { tracked_path(root, true) };
+    let path = match mode {
+        ScanMode::Folder | ScanMode::External => Some(root.to_vec()),
+        ScanMode::Disk => tracked_path(root, false),
+        ScanMode::Internal => tracked_path(root, true),
+    };
     let mut l = Listing { id: 0, names: Vec::new(), ents: Vec::new() };
     if fd >= 0 {
-        if disk {
+        if mode == ScanMode::Disk {
             yield_to_searches();
         }
-        list_fd(fd, &mut l);
+        if let Err(error) = list_fd_checked(fd, &mut l) && mode == ScanMode::Folder {
+            unsafe { libc::close(fd) };
+            return Err(error);
+        }
     }
     // A folder holding no folder (most new ones) needs no pool: its threads
     // cost ~120 us of CPU a scan, most of what a burst of new folders costs.
@@ -159,20 +184,20 @@ fn scan_with(root: &[u8], threads: usize, disk: bool, external: bool) -> Vec<Lis
         for e in &mut l.ents {
             e.kind &= !MAYBE_EMPTY;
         }
-        if disk {
+        if mode == ScanMode::Disk {
             LISTED.fetch_add(l.ents.len(), Ordering::Relaxed);
         }
-        return vec![l];
+        return Ok(vec![l]);
     }
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(|_| crate::no_materialize()).build().unwrap();
-    let ctx = Ctx { next_id: AtomicU32::new(1), out: (0..threads + 1).map(|_| Mutex::new(Vec::new())).collect(), disk, external };
+    let ctx = Ctx { next_id: AtomicU32::new(1), out: (0..threads + 1).map(|_| Mutex::new(Vec::new())).collect(), mode };
     pool.scope(|s| descend(s, fd, path, l, &ctx));
     let parts: Vec<Vec<Listing>> = ctx.out.into_iter().map(|m| m.into_inner().unwrap()).collect();
     let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
     for p in parts {
         out.extend(p);
     }
-    out
+    Ok(out)
 }
 
 fn raise_fd_limit() {
@@ -227,7 +252,7 @@ fn finish_dir<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, id: u32, ctx: &
         push(l, ctx);
         return;
     }
-    if ctx.disk {
+    if ctx.mode == ScanMode::Disk {
         yield_to_searches();
     }
     list_fd(fd, &mut l);
@@ -246,14 +271,17 @@ fn descend<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, mut l: Listing, ct
             let name = &l.names[e.name_off as usize..e.name_off as usize + e.name_len as usize];
             // The internal index stops at /Volumes: a mounted disk's folders
             // are not its, and are not tracked as skipped for want of access.
-            if ctx.disk && path.as_deref() == Some(b"/Volumes") {
+            if ctx.mode == ScanMode::Disk && path.as_deref() == Some(b"/Volumes") {
                 continue;
             }
             let child_path = path.as_ref().and_then(|p| {
                 let child = crate::live::join(p, name);
-                if ctx.external { Some(child) } else { tracked_path(&child, ctx.disk) }
+                match ctx.mode {
+                    ScanMode::Folder | ScanMode::External => Some(child),
+                    ScanMode::Disk | ScanMode::Internal => tracked_path(&child, ctx.mode == ScanMode::Disk),
+                }
             });
-            if child_path.as_deref().is_some_and(|p| blocked_scan(p, ctx.external)) {
+            if child_path.as_deref().is_some_and(|p| blocked_scan(p, ctx.mode)) {
                 continue;
             }
             e.child = ctx.next_id.fetch_add(1, Ordering::Relaxed);
@@ -276,6 +304,7 @@ fn descend<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, mut l: Listing, ct
             let fd = unsafe { libc::openat(parent.0, name.as_ptr(), OPEN_DIR) };
             drop(parent);
             if fd < 0
+                && ctx.mode != ScanMode::Folder
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
                 && let Some(p) = &child_path
             {
@@ -299,9 +328,10 @@ fn tracked_path(path: &[u8], disk: bool) -> Option<Vec<u8>> {
     (SKIP.get().is_some_and(|v| !v.is_empty()) || !EXCLUDED.read().unwrap().is_empty() || path == b"/" || path == b"/Volumes").then(|| path.to_vec()).filter(|_| track(path))
 }
 
-fn blocked_scan(path: &[u8], external: bool) -> bool {
+fn blocked_scan(path: &[u8], mode: ScanMode) -> bool {
     if excluded(path) { return true; }
-    if external && path.starts_with(b"/Volumes/") {
+    if mode == ScanMode::Folder { return false; }
+    if mode == ScanMode::External && path.starts_with(b"/Volumes/") {
         return SKIP.get().is_some_and(|v| v.iter().filter(|s| s.as_slice() != b"/Volumes").any(|s| {
             path.starts_with(s) && (path.len() == s.len() || path[s.len()] == b'/')
         }));
@@ -332,7 +362,7 @@ pub fn is_mount(path: &[u8]) -> bool {
 }
 
 fn push(l: Listing, ctx: &Ctx) {
-    if ctx.disk {
+    if ctx.mode == ScanMode::Disk {
         LISTED.fetch_add(l.ents.len(), Ordering::Relaxed);
     }
     let slot = rayon::current_thread_index().unwrap_or(ctx.out.len() - 1);
@@ -360,6 +390,10 @@ fn list_into(path: &[u8], l: &mut Listing) -> bool {
 }
 
 fn list_fd(fd: i32, l: &mut Listing) {
+    let _ = list_fd_checked(fd, l);
+}
+
+fn list_fd_checked(fd: i32, l: &mut Listing) -> std::io::Result<()> {
     let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
     al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     al.commonattr =
@@ -369,9 +403,8 @@ fn list_fd(fd: i32, l: &mut Listing) {
     BUF.with_borrow_mut(|buf| {
         loop {
             let n = unsafe { libc::getattrlistbulk(fd, &mut al as *mut _ as *mut libc::c_void, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
-            if n <= 0 {
-                break;
-            }
+            if n < 0 { return Err(std::io::Error::last_os_error()); }
+            if n == 0 { return Ok(()); }
             // Size the listing exactly: 8M entries' worth of growth slack
             // would be ~150 MB at the scan's peak.
             let (mut p, mut bytes) = (0usize, 0usize);
@@ -392,7 +425,7 @@ fn list_fd(fd: i32, l: &mut Listing) {
                 p += len;
             }
         }
-    });
+    })
 }
 
 fn parse_entry(b: &[u8], l: &mut Listing) {

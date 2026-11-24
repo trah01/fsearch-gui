@@ -190,6 +190,11 @@
 "登录时启动" = "Launch at login";
 "白色" = "White";
 "目录优先" = "Folders First";
+"刷新索引" = "Refresh Index";
+"正在刷新…" = "Refreshing…";
+"索引已刷新" = "Index refreshed";
+"无法刷新索引" = "Couldn’t refresh the index";
+"索引刷新已中断，请重试。" = "Index refresh was interrupted. Try again.";
 "相关性" = "Relevance";
 "石墨" = "Graphite";
 "磁盘" = "Drives";

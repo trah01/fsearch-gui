@@ -242,7 +242,7 @@ fn run(v: &Value, cx: &Ctx) -> Result<Reply, String> {
         || (op == "search"
             && v.get("q").and_then(Value::as_str).is_some_and(|q| ["grep:", "regex:", "sym:", "content:", "symbol:"].iter().any(|k| q.contains(k))));
     match op {
-        "ping" => Ok(Reply::Value(json!({"ok": true, "desktop_storage": true, "storage_revision": 4, "desktop_search_all": true, "desktop_compact_results": true, "desktop_binary_results": 1, "desktop_paged_results": 2, "desktop_index_status": true}))),
+        "ping" => Ok(Reply::Value(json!({"ok": true, "desktop_storage": true, "storage_revision": 4, "desktop_search_all": true, "desktop_compact_results": true, "desktop_binary_results": 1, "desktop_paged_results": 2, "desktop_index_status": true, "desktop_folder_index": true}))),
         "search-page" => paging::run(v, engine),
         "search-all" => {
             let (q, selectors) = parse_request(v, engine.home())?;
@@ -284,12 +284,20 @@ fn run(v: &Value, cx: &Ctx) -> Result<Reply, String> {
             engine.check_volume_access(Path::new(path))?;
             Ok(Reply::Value(json!({"ok": true, "readable": true})))
         }
+        "folder-index-status" => {
+            let path = v.get("path").and_then(Value::as_str).ok_or("请选择文件夹。")?;
+            Ok(Reply::Value(engine.folder_index_status(Path::new(path))?))
+        }
         "rebuild-index" => {
             match v.get("target").and_then(Value::as_str) {
                 Some("internal") => engine.rebuild_internal_index()?,
                 Some("external") => {
                     let path = v.get("path").and_then(Value::as_str).ok_or("请选择磁盘。")?;
                     engine.rebuild_external_index(Path::new(path))?;
+                }
+                Some("folder") => {
+                    let path = v.get("path").and_then(Value::as_str).ok_or("请选择文件夹。")?;
+                    engine.rebuild_folder_index(Path::new(path))?;
                 }
                 _ => return Err("请选择要重建索引的磁盘。".into()),
             }

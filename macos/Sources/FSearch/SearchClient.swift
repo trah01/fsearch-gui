@@ -149,6 +149,29 @@ actor SearchClient {
         return response
     }
 
+    func refreshFolderIndex(at path: String) async throws {
+        func checked(_ requestFields: [String: Any]) throws -> [String: Any] {
+            let response = try request(requestFields)
+            guard response["ok"] as? Bool == true else {
+                throw ClientError.message(response["error"] as? String ?? L("无法刷新索引"))
+            }
+            return response
+        }
+
+        _ = try checked(["op": "rebuild-index", "target": "folder", "path": path])
+        while true {
+            let status = try checked(["op": "folder-index-status", "path": path])
+            if let error = status["error"] as? String { throw ClientError.message(error) }
+            if status["building"] as? Bool != true {
+                guard status["ready"] as? Bool == true else {
+                    throw ClientError.message(L("索引刷新已中断，请重试。"))
+                }
+                return
+            }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
     private func exchange(_ request: [String: Any]) throws -> Data {
         do {
             try Task.checkCancellation()

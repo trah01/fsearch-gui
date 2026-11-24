@@ -78,6 +78,14 @@ struct SearchView: View {
         .onChange(of: model.selected) { _ in
             if previewURL != nil { previewURL = model.selectedHit.map { URL(fileURLWithPath: $0.path) } }
         }
+        .alert(L("无法刷新索引"), isPresented: Binding(
+            get: { model.folderIndexError != nil },
+            set: { if !$0 { model.folderIndexError = nil } }
+        )) {
+            Button(L("好"), role: .cancel) {}
+        } message: {
+            Text(model.folderIndexError ?? "")
+        }
         .background(Button("") { searchFocus += 1 }.keyboardShortcut("f").hidden())
         .background(Button("") { if let hit = model.selectedHit { model.open(hit) } }
             .keyboardShortcut(.return, modifiers: []).hidden())
@@ -163,6 +171,7 @@ struct SearchView: View {
                     if category == .custom { proxy.scrollTo("extensions", anchor: .trailing) }
                 }
             }
+            if model.customFolderPath != nil { refreshIndexButton.fixedSize() }
             directoriesFirstButton.fixedSize()
             sortButton.fixedSize()
         }
@@ -253,18 +262,43 @@ struct SearchView: View {
             }
     }
 
+    private var refreshIndexButton: some View {
+        Button(action: model.refreshFolderIndex) {
+            if model.refreshingFolderIndex {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text(L("正在刷新…"))
+                }
+            } else {
+                Text(L("刷新索引"))
+            }
+        }
+        .buttonStyle(FilterActionStyle())
+        .disabled(model.refreshingFolderIndex)
+    }
+
     private var directoriesFirstButton: some View {
         Button { model.setDirectoriesFirst(!model.directoriesFirst) } label: {
-            Text(L("目录优先")).font(.system(size: 12))
-                .foregroundStyle(model.directoriesFirst ? AppAppearance.onAccent : AppAppearance.text)
-                .padding(.horizontal, 10).frame(height: 36)
-                .background(model.directoriesFirst ? AppAppearance.selection : AppAppearance.secondary, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppAppearance.border.opacity(0.75), lineWidth: 1))
-                .contentShape(Capsule())
+            Text(L("目录优先"))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FilterActionStyle(active: model.directoriesFirst))
         .accessibilityValue(model.directoriesFirst ? L("开启") : L("关闭"))
         .help(L("将目录排在文件前面"))
+    }
+
+    private struct FilterActionStyle: ButtonStyle {
+        var active = false
+        @Environment(\.isEnabled) private var enabled
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(.system(size: 12))
+                .foregroundStyle(active ? AppAppearance.onAccent : enabled ? AppAppearance.text : AppAppearance.muted)
+                .padding(.horizontal, 10).frame(height: 36)
+                .background(active ? AppAppearance.selection : AppAppearance.secondary, in: Capsule())
+                .overlay(Capsule().strokeBorder(AppAppearance.border.opacity(0.75), lineWidth: 1))
+                .contentShape(Capsule())
+                .opacity(configuration.isPressed ? 0.8 : 1)
+        }
     }
 
     private var displayControls: some View {
@@ -320,6 +354,7 @@ struct SearchView: View {
                 } else { Text(L("共 \(String(describing: model.hits.count)) 项")) }
             }
             if model.loadingMore { Text(L("正在加载更多…")) }
+            if model.folderIndexRefreshed { Text(L("索引已刷新")) }
             if !model.elapsed.isEmpty { Text(model.elapsed).foregroundStyle(.tertiary) }
             if let error = model.error, !model.hits.isEmpty {
                 Text(error).lineLimit(1).help(error)

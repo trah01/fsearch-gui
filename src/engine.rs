@@ -381,6 +381,10 @@ impl Engine {
 
     pub fn desktop_browse_ordered(&self, query: &Query, cursor: usize, directories_first: bool) -> Result<(Vec<Found>, Option<usize>), String> {
         let query = &self.configured_query(query);
+        if let Some(folder) = self.s.volumes.folder_index(query.scope.as_deref()) {
+            return Ok(if directories_first { browsing::desktop_directories_first(&folder, &[], query, cursor) }
+                else { browsing::desktop_page(&folder, &[], query, cursor) });
+        }
         let (page, early) = self.s.with_names(query.scope.as_deref(), |live| {
             let external = self.s.volumes.active();
             if directories_first { browsing::desktop_directories_first(live, &external, query, cursor) }
@@ -393,6 +397,9 @@ impl Engine {
     pub fn search_page(&self, query: &Query, order: PageOrder, after: Option<&Found>, limit: usize) -> Result<SearchPage, String> {
         let query = &self.configured_query(query);
         let limit = limit.clamp(1, 3000);
+        if let Some(folder) = self.s.volumes.folder_index(query.scope.as_deref()) {
+            return Ok(search_pool().install(|| paging::collect(&folder, &[], query, order, after, limit)));
+        }
         if after.is_none() && !query.tokens.is_empty() && order.column == PageColumn::Relevance && !order.directories_first {
             let mut query = query.clone();
             query.limit = limit + 1;
@@ -413,6 +420,12 @@ impl Engine {
     /// Desktop lists include every matching entry in one response.
     pub fn search_all(&self, query: &Query) -> Result<Vec<Found>, String> {
         let query = &self.configured_query(query);
+        if let Some(folder) = self.s.volumes.folder_index(query.scope.as_deref()) {
+            if query.tokens.is_empty() { return Ok(browsing::all(&folder, &[], query)); }
+            let mut complete = query.clone();
+            complete.limit = usize::MAX;
+            return Ok(Self::ranked_names(&folder, &complete));
+        }
         // A disk's own index serves it (searched once, not followed by the
         // whole-disk index), so a search scoped to a connected disk reads
         // that index only.
@@ -469,33 +482,35 @@ impl Engine {
     pub fn search(&self, q: &Query) -> Result<Vec<Found>, String> {
         let q = &self.configured_query(q);
         WARM_UNTIL.store(0, Ordering::Relaxed);
-        let (mut found, early) = self.s.with_names(q.scope.as_deref(), |live| {
-            let mut p = Vec::new();
-            search_pool()
-                .install(|| Searcher { live }.search(q))
-                .into_iter()
-                .map(|h| {
-                    let (kind, size, mtime) = match &h.over {
-                        Some(path) => {
-                            let o = live.over[path];
-                            p = path.clone();
-                            (o.kind, o.size, o.mtime)
-                        }
-                        None => {
-                            let i = h.idx as usize;
-                            live.base.path(i, &mut p);
-                            (live.base.kind(i), live.base.size_of(i), live.base.mtime(i))
-                        }
-                    };
-                    Found { path: PathBuf::from(std::ffi::OsStr::from_bytes(&p)), kind, size, mtime, score: h.score }
-                })
-                .collect::<Vec<_>>()
-        })?;
+        let (mut found, early) = self.s.with_names(q.scope.as_deref(), |live| Self::ranked_names(live, q))?;
         self.s.index_first(early);
         found.extend(self.s.volumes.search(q));
         found.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
         found.truncate(q.limit);
         Ok(found)
+    }
+
+    fn ranked_names(live: &Live, q: &Query) -> Vec<Found> {
+        let mut p = Vec::new();
+        search_pool()
+            .install(|| Searcher { live }.search(q))
+            .into_iter()
+            .map(|h| {
+                let (kind, size, mtime) = match &h.over {
+                    Some(path) => {
+                        let o = live.over[path];
+                        p = path.clone();
+                        (o.kind, o.size, o.mtime)
+                    }
+                    None => {
+                        let i = h.idx as usize;
+                        live.base.path(i, &mut p);
+                        (live.base.kind(i), live.base.size_of(i), live.base.mtime(i))
+                    }
+                };
+                Found { path: PathBuf::from(std::ffi::OsStr::from_bytes(&p)), kind, size, mtime, score: h.score }
+            })
+            .collect()
     }
 
     /// Content search: `g` is the pattern, `q` narrows which files are read.
@@ -583,6 +598,15 @@ impl Engine {
     pub fn rebuild_external_index(&self, path: &Path) -> Result<(), String> {
         if !self.s.owner() { return Err("请重新载入搜索引擎后再重建索引。".into()); }
         self.s.volumes.rebuild(path)
+    }
+
+    pub fn rebuild_folder_index(&self, path: &Path) -> Result<(), String> {
+        if !self.s.owner() { return Err("请重新载入搜索引擎后再重建索引。".into()); }
+        self.s.volumes.rebuild_folder(path)
+    }
+
+    pub fn folder_index_status(&self, path: &Path) -> Result<serde_json::Value, String> {
+        self.s.volumes.folder_status(path)
     }
 
     pub fn rebuild_internal_index(&self) -> Result<(), String> { self.s.maintenance.request(&self.s) }
