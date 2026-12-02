@@ -63,7 +63,7 @@ impl VolumeIndexes {
             let record = state.records.iter().find(|r| r.id == id && r.path == path);
             let job = state.jobs.get(&id);
             json!({
-                "name": path.file_name().unwrap_or_default().to_string_lossy(),
+                "name": volume_name(&path),
                 "path": path.to_string_lossy(),
                 "readable": state.readable.get(&id),
                 "included": record.is_some() && state.indexes.contains_key(&id),
@@ -211,6 +211,13 @@ impl VolumeIndexes {
         found
     }
 
+    pub(crate) fn contains_scope(&self, scope: &[u8]) -> bool {
+        self.active().iter().any(|(root, _)| {
+            let root = root.as_os_str().as_bytes();
+            scope.starts_with(root) && (scope.len() == root.len() || scope[root.len()] == b'/')
+        })
+    }
+
     pub fn content_paths(&self, q: &Query) -> Vec<Vec<u8>> {
         let mut paths = Vec::new();
         for (path, live) in self.active() {
@@ -238,7 +245,7 @@ fn folder_target(path: &Path) -> Result<(PathBuf, String), String> {
     path.hash(&mut hasher);
     metadata.ino().hash(&mut hasher);
     // A replacement disk at the same mount path must not serve an old snapshot.
-    if walk::external_volume(mount) {
+    if walk::is_external_mount(&fs) {
         match validate(Path::new(std::ffi::OsStr::from_bytes(mount))) {
             Ok(identity) => identity.hash(&mut hasher),
             Err(_) => unsafe { CStr::from_ptr(fs.f_mntfromname.as_ptr()) }.to_bytes().hash(&mut hasher),
@@ -256,19 +263,24 @@ pub fn scope_for_volume(q: &mut Query, root: &[u8]) -> bool {
     }
 }
 
-fn mounted() -> Vec<(PathBuf, String)> {
+fn mounted_stats() -> Vec<libc::statfs> {
     // The mount table remains readable when a disk's root has no permission;
     // such disks must still be listed so the user can authorize them.
     let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
     if count <= 0 { return Vec::new() }
     let mut buffer: Vec<libc::statfs> = (0..count + 8).map(|_| unsafe { std::mem::zeroed() }).collect();
     let count = unsafe { libc::getfsstat(buffer.as_mut_ptr(), std::mem::size_of_val(buffer.as_slice()) as _, libc::MNT_NOWAIT) };
-    let mut mounts: Vec<_> = buffer.iter().take(count.max(0) as usize).filter_map(|stat| {
+    buffer.truncate(count.max(0) as usize);
+    buffer.retain(walk::is_external_mount);
+    buffer
+}
+
+fn mounted() -> Vec<(PathBuf, String)> {
+    let mut mounts: Vec<_> = mounted_stats().into_iter().map(|stat| {
         let name = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) }.to_bytes();
-        if !walk::external_volume(name) { return None }
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(name));
-        let id = validate(&path).unwrap_or_else(|_| format!("unreadable:{}", path.display()));
-        Some((path, id))
+        let id = volume_identity(&path, &stat);
+        (path, id)
     }).collect();
     mounts.sort_by(|a, b| a.0.cmp(&b.0));
     mounts
@@ -276,25 +288,66 @@ fn mounted() -> Vec<(PathBuf, String)> {
 
 fn validate(path: &Path) -> Result<String, String> {
     let root = path.as_os_str().as_bytes();
-    if !walk::external_volume(root) || !path.symlink_metadata().is_ok_and(|m| m.is_dir()) || !walk::is_mount(root) {
-        return Err("请选择 /Volumes 下已连接磁盘的根目录。".into());
+    let canonical = std::fs::canonicalize(path).ok();
+    let matched = mounted_stats().into_iter().find(|stat| {
+        let mount = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) }.to_bytes();
+        mount == root || canonical.as_deref().is_some_and(|c| c.as_os_str().as_bytes() == mount)
+    }).ok_or_else(|| "请选择已连接磁盘的根目录。".to_string())?;
+    let mount = unsafe { CStr::from_ptr(matched.f_mntonname.as_ptr()) }.to_bytes();
+    Ok(volume_identity(Path::new(std::ffi::OsStr::from_bytes(mount)), &matched))
+}
+
+fn volume_identity(path: &Path, stat: &libc::statfs) -> String {
+    let root = path.as_os_str().as_bytes();
+    if let Ok(cpath) = CString::new(root) {
+        let mut attrs: libc::attrlist = unsafe { std::mem::zeroed() };
+        attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        attrs.volattr = 0x8004_0000; // ATTR_VOL_INFO | ATTR_VOL_UUID
+        let mut buffer = [0u8; 20];
+        let result = unsafe { libc::getattrlist(cpath.as_ptr(), (&raw mut attrs).cast(), buffer.as_mut_ptr().cast(), buffer.len(), 0) };
+        if result == 0 {
+            if buffer[4..].iter().any(|b| *b != 0) {
+                return buffer[4..].iter().map(|b| format!("{b:02x}")).collect();
+            }
+        } else if matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EPERM | libc::EACCES)) {
+            return format!("unreadable:{}", path.display());
+        }
     }
-    let cpath = CString::new(root).map_err(|e| e.to_string())?;
+    // Network or virtual filesystems may not expose a volume UUID. Their mount
+    // source is stable across reconnects, unlike a device number or mount-time fsid.
+    let source = unsafe { CStr::from_ptr(stat.f_mntfromname.as_ptr()) }.to_bytes();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    format!("network-{:016x}", hasher.finish())
+}
+
+fn volume_name(path: &Path) -> String {
+    let fallback = || path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else { return fallback() };
     let mut attrs: libc::attrlist = unsafe { std::mem::zeroed() };
     attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
-    attrs.volattr = 0x8004_0000; // ATTR_VOL_INFO | ATTR_VOL_UUID
-    let mut buffer = [0u8; 20];
+    attrs.volattr = 0x8000_2000; // ATTR_VOL_INFO | ATTR_VOL_NAME
+    let mut buffer = [0u8; 1024];
     let result = unsafe { libc::getattrlist(cpath.as_ptr(), (&raw mut attrs).cast(), buffer.as_mut_ptr().cast(), buffer.len(), 0) };
-    if result == 0 && buffer[4..].iter().any(|b| *b != 0) {
-        return Ok(buffer[4..].iter().map(|b| format!("{b:02x}")).collect());
+    if result == 0 {
+        let total = u32::from_ne_bytes(buffer[0..4].try_into().unwrap()) as usize;
+        if total >= 12 && total <= buffer.len() {
+            let offset = i32::from_ne_bytes(buffer[4..8].try_into().unwrap());
+            let length = u32::from_ne_bytes(buffer[8..12].try_into().unwrap()) as usize;
+            if offset >= 8 {
+                let start = 4usize.saturating_add(offset as usize);
+                let end = start.saturating_add(length);
+                if end <= total {
+                    let raw = &buffer[start..end];
+                    let trimmed = raw.strip_suffix(&[0]).unwrap_or(raw);
+                    if !trimmed.is_empty() {
+                        return String::from_utf8_lossy(trimmed).into_owned();
+                    }
+                }
+            }
+        }
     }
-    // Network filesystems may not have a volume UUID. Their mount source is
-    // stable across reconnects, unlike a device number or mount-time fsid.
-    let stat = filesystem(root)?;
-    let source = unsafe { CStr::from_ptr(stat.f_mntfromname.as_ptr()) };
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    source.to_bytes().hash(&mut hasher);
-    Ok(format!("network-{:016x}", hasher.finish()))
+    fallback()
 }
 
 fn filesystem(path: &[u8]) -> Result<libc::statfs, String> {
@@ -304,4 +357,51 @@ fn filesystem(path: &[u8]) -> Result<libc::statfs, String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(stat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_mountpoint_volumes_are_recognized_while_system_mounts_stay_excluded() {
+        const ROOTFS: u32 = 0x0000_4000;
+        const DONTBROWSE: u32 = 0x0010_0000;
+        assert!(walk::is_external_mount_meta(
+            b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file",
+            b"apfs",
+            0x04a0_9218,
+        ));
+        assert!(walk::is_external_mount_meta(b"/Volumes/AppPorts", b"apfs", 0x04a0_9218));
+        assert!(walk::is_external_mount_meta(b"/Volumes/forgejo", b"smbfs", 0x0000_0018));
+        assert!(!walk::is_external_mount_meta(b"/", b"apfs", ROOTFS));
+        assert!(!walk::is_external_mount_meta(b"/System/Volumes/Data", b"apfs", DONTBROWSE));
+        assert!(!walk::is_external_mount_meta(b"/dev", b"devfs", DONTBROWSE));
+        assert!(!walk::is_external_mount_meta(b"/System/Volumes/Data/home", b"autofs", DONTBROWSE));
+        assert!(!walk::is_external_mount_meta(b"/private/var/run/com.apple.security.cryptexd/mnt/x", b"apfs", DONTBROWSE));
+        assert!(!walk::is_external_mount_meta(b"/Volumes/.timemachine/snap", b"apfs", 0));
+    }
+
+    #[test]
+    fn scope_for_custom_mount_handles_root_parent_and_subfolder() {
+        let mount = b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file";
+        let mut all = Query::parse("", "/Users/trah").unwrap();
+        assert!(scope_for_volume(&mut all, mount));
+        assert_eq!(all.scope.as_deref(), Some(mount.as_slice()));
+
+        let mut parent = Query::parse("", "/Users/trah").unwrap();
+        parent.scope = Some(b"/Users/trah/Library/Containers/com.tencent.xinWeChat".to_vec());
+        assert!(scope_for_volume(&mut parent, mount));
+        assert_eq!(parent.scope.as_deref(), Some(mount.as_slice()));
+
+        let mut sub = Query::parse("", "/Users/trah").unwrap();
+        let subdir = b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file/2026-02";
+        sub.scope = Some(subdir.to_vec());
+        assert!(scope_for_volume(&mut sub, mount));
+        assert_eq!(sub.scope.as_deref(), Some(subdir.as_slice()));
+
+        let mut sibling = Query::parse("", "/Users/trah").unwrap();
+        sibling.scope = Some(b"/Users/trah/Documents".to_vec());
+        assert!(!scope_for_volume(&mut sibling, mount));
+    }
 }

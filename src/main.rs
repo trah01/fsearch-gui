@@ -157,7 +157,7 @@ fn desktop_stdio() {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line)?;
         let value: serde_json::Value = serde_json::from_str(&line)?;
-        Ok(value["storage_revision"] == 4 && value["desktop_binary_results"] == 1 && value["desktop_paged_results"] == 2
+        Ok(value["storage_revision"] == 5 && value["desktop_binary_results"] == 1 && value["desktop_paged_results"] == 2
             && value["desktop_folder_index"] == true)
     })().unwrap_or(false);
     if !supported {

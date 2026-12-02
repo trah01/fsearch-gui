@@ -1,11 +1,17 @@
 import SwiftUI
 import AppKit
 
+private struct SidebarVolume: Identifiable, Equatable {
+    let url: URL
+    let name: String
+    var id: String { url.path }
+}
+
 struct SearchSidebar: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject var model: SearchModel
     @ObservedObject private var appearance = AppearanceSettings.shared
-    @State private var volumes: [URL] = []
+    @State private var volumes: [SidebarVolume] = []
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -22,10 +28,11 @@ struct SearchSidebar: View {
                         model.scope = SearchModel.cloudPath
                     }
                 }
-                ForEach(volumes, id: \.path) { volume in
-                    row(volume.lastPathComponent, symbol: "externaldrive", selected: model.scope == volume.path) {
-                        model.scope = volume.path
+                ForEach(volumes) { volume in
+                    row(volume.name, symbol: "externaldrive", selected: model.scope == volume.url.path, truncation: .middle) {
+                        model.scope = volume.url.path
                     }
+                    .help(volume.url.path)
                 }
                 row(L("选择文件夹…"), symbol: "folder.badge.plus", selected: false, action: model.chooseFolder)
                 if !model.scope.isEmpty {
@@ -68,12 +75,13 @@ struct SearchSidebar: View {
         }.padding(.horizontal, 10).padding(.top, 14).padding(.bottom, 6)
     }
 
-    private func row(_ title: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, symbol: String, selected: Bool, truncation: Text.TruncationMode = .tail, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(iconColor(symbol))
                     .frame(width: 20)
-                Text(title).font(.system(size: AppAppearance.sidebarFontSize, weight: selected ? .medium : .regular)).lineLimit(1)
+                Text(title).font(.system(size: AppAppearance.sidebarFontSize, weight: selected ? .medium : .regular))
+                    .lineLimit(1).truncationMode(truncation)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10).frame(height: AppAppearance.sidebarRowHeight)
@@ -90,8 +98,27 @@ struct SearchSidebar: View {
     }
 
     private func refreshVolumes() {
-        volumes = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? [])
-            .filter { $0.path.hasPrefix("/Volumes/") }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeNameKey, .volumeIsRootFileSystemKey]
+        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        let next = urls.compactMap { url -> SidebarVolume? in
+            let path = url.standardizedFileURL.path
+            guard path != "/",
+                  path != "/dev", !path.hasPrefix("/dev/"),
+                  path != "/System/Volumes", !path.hasPrefix("/System/Volumes/"),
+                  !path.hasPrefix("/private/var/run/"),
+                  path != "/private/var/vm", !path.hasPrefix("/private/var/vm/"),
+                  !path.hasPrefix("/Volumes/.timemachine"),
+                  !path.hasPrefix("/Library/Developer/CoreSimulator/Volumes/") else { return nil }
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.volumeIsRootFileSystem == true { return nil }
+            let raw = values?.volumeLocalizedName ?? values?.volumeName ?? ""
+            let name = raw.isEmpty ? url.lastPathComponent : raw
+            return SidebarVolume(url: url, name: name)
+        }
+        .sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending : order == .orderedAscending
+        }
+        if volumes != next { volumes = next }
     }
 }

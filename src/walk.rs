@@ -75,6 +75,8 @@ pub fn blocked(path: &[u8]) -> bool {
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const DIR_MNTSTATUS_TRIGGER: u32 = 0x2;
 const SF_FIRMLINK: u32 = 0x0080_0000;
+const MNT_ROOTFS: u32 = 0x0000_4000;
+const MNT_DONTBROWSE: u32 = 0x0010_0000;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
@@ -315,10 +317,75 @@ fn descend<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, mut l: Listing, ct
     }
 }
 
+/// User-visible mounted volumes outside the root/system mounts, including
+/// both /Volumes/* and custom mount points (e.g. AppPorts disk images).
+pub(crate) fn is_external_mount_meta(mntonname: &[u8], fstype: &[u8], flags: u32) -> bool {
+    if mntonname.is_empty() || mntonname == b"/" || flags & (MNT_ROOTFS | MNT_DONTBROWSE) != 0 {
+        return false;
+    }
+    if matches!(fstype, b"devfs" | b"autofs" | b"volfs" | b"fdesc" | b"nullfs") {
+        return false;
+    }
+    !is_system_mount_path(mntonname)
+}
+
+pub(crate) fn is_system_mount_path(path: &[u8]) -> bool {
+    path == b"/dev"
+        || path.starts_with(b"/dev/")
+        || path == b"/System/Volumes"
+        || path.starts_with(b"/System/Volumes/")
+        || path.starts_with(b"/private/var/run/")
+        || path == b"/private/var/vm"
+        || path.starts_with(b"/private/var/vm/")
+        || path.starts_with(b"/Volumes/.timemachine")
+        || path.starts_with(b"/Library/Developer/CoreSimulator/Volumes/")
+}
+
+pub fn is_external_mount(stat: &libc::statfs) -> bool {
+    let name = unsafe { std::ffi::CStr::from_ptr(stat.f_mntonname.as_ptr()) }.to_bytes();
+    let fstype = unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) }.to_bytes();
+    is_external_mount_meta(name, fstype, stat.f_flags as u32)
+}
+
 /// Only user-visible disk roots may cross a mount boundary. In particular,
-/// /System/Volumes/Data, /dev and nested mounts retain their old behavior.
+/// /System/Volumes/Data, /dev and nested system mounts retain their old behavior.
 pub fn external_volume(path: &[u8]) -> bool {
-    path.strip_prefix(b"/Volumes/").is_some_and(|name| !name.is_empty() && !name.contains(&b'/'))
+    if path.strip_prefix(b"/Volumes/").is_some_and(|name| !name.is_empty() && !name.contains(&b'/') && !name.starts_with(b".timemachine")) {
+        return true;
+    }
+    let Ok(cpath) = CString::new(path) else { return false };
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(cpath.as_ptr(), &mut stat) } != 0 || !is_external_mount(&stat) {
+        return false;
+    }
+    unsafe { std::ffi::CStr::from_ptr(stat.f_mntonname.as_ptr()) }.to_bytes() == path
+}
+
+/// Returns `Some(true)` if `path` is an external volume's mount root,
+/// `Some(false)` if `path` lies inside one, or `None` if on the internal disk.
+pub(crate) fn external_mount_at(path: &[u8]) -> Option<bool> {
+    static INTERNAL_DEVS: std::sync::OnceLock<(Option<libc::dev_t>, Option<libc::dev_t>)> = std::sync::OnceLock::new();
+    let devs = *INTERNAL_DEVS.get_or_init(|| {
+        let dev = |p: &std::ffi::CStr| {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            (unsafe { libc::lstat(p.as_ptr(), &mut st) } == 0).then_some(st.st_dev)
+        };
+        (dev(c"/"), dev(c"/System/Volumes/Data"))
+    });
+    let cpath = CString::new(path).ok()?;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::lstat(cpath.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    if devs.0 == Some(st.st_dev) || devs.1 == Some(st.st_dev) {
+        return None;
+    }
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(cpath.as_ptr(), &mut stat) } != 0 || !is_external_mount(&stat) {
+        return None;
+    }
+    let mount = unsafe { std::ffi::CStr::from_ptr(stat.f_mntonname.as_ptr()) }.to_bytes();
+    Some(path == mount)
 }
 
 fn tracked_path(path: &[u8], disk: bool) -> Option<Vec<u8>> {
@@ -330,12 +397,7 @@ fn tracked_path(path: &[u8], disk: bool) -> Option<Vec<u8>> {
 
 fn blocked_scan(path: &[u8], mode: ScanMode) -> bool {
     if excluded(path) { return true; }
-    if mode == ScanMode::Folder { return false; }
-    if mode == ScanMode::External && path.starts_with(b"/Volumes/") {
-        return SKIP.get().is_some_and(|v| v.iter().filter(|s| s.as_slice() != b"/Volumes").any(|s| {
-            path.starts_with(s) && (path.len() == s.len() || path[s.len()] == b'/')
-        }));
-    }
+    if matches!(mode, ScanMode::Folder | ScanMode::External) { return false; }
     blocked(path)
 }
 

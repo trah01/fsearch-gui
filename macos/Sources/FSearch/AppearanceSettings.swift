@@ -68,13 +68,16 @@ final class AppearanceSettings: ObservableObject {
     static var savedTheme: ThemeColor {
         ThemeColor(rawValue: UserDefaults.standard.string(forKey: themeKey) ?? "") ?? .blue
     }
-    func applyAppearance() { NSApp.appearance = mode.nativeAppearance }
+    func applyAppearance() {
+        let target = mode.nativeAppearance
+        if NSApp.appearance?.name != target?.name { NSApp.appearance = target }
+    }
     func reset() { mode = .system; theme = .blue; compactRows = false }
 }
 
 struct AppSettingsView: View {
     @ObservedObject private var language = LanguageSettings.shared
-    @ObservedObject var permissions: StoragePermissions
+    let permissions: StoragePermissions
     @ObservedObject private var appearance = AppearanceSettings.shared
 
     var body: some View {

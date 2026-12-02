@@ -222,9 +222,15 @@ impl Live {
             f.blocked = true;
             return f;
         }
-        // The internal index stops at /Volumes: a mounted disk's folders are
-        // its own index's (or nobody's), however their events arrive.
+        // The internal index stops at external mount points: a mounted disk's
+        // folders are its own index's (or nobody's), however their events arrive.
         if f.path.starts_with(b"/Volumes/") {
+            f.blocked = true;
+            return f;
+        }
+        if let Some(is_mount_root) = walk::external_mount_at(&f.path)
+            && (!is_mount_root || !recursive)
+        {
             f.blocked = true;
             return f;
         }

@@ -6,7 +6,7 @@ extension Notification.Name {
     static let focusSearchField = Notification.Name("FSearch.focusSearchField")
 }
 
-struct StorageVolume: Identifiable {
+struct StorageVolume: Identifiable, Equatable {
     let name: String
     let path: String
     let readable: Bool?
@@ -16,6 +16,13 @@ struct StorageVolume: Identifiable {
     let updated: Date?
     let error: String?
     var id: String { path }
+    var isCustomMount: Bool { !path.hasPrefix("/Volumes/") }
+    var displayPath: String {
+        let home = NSHomeDirectory()
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") { return "~" + path.dropFirst(home.count) }
+        return path
+    }
     var status: String {
         if building { return L("正在重建索引…") }
         if readable == false { return L("无法读取") }
@@ -45,7 +52,9 @@ final class StoragePermissions: ObservableObject {
     private let bookmarkKey = "FSearch.storageAccessBookmarks"
     private var authorizedPaths = Set<String>()
     private var scopedURLs: [String: URL] = [:]
+    private var refreshing = false
     var indexing: Bool { internalBuilding || volumes.contains { $0.building } }
+    var needsPolling: Bool { indexing || (fullAccess != nil && internalUpdated == nil) }
 
     init(client: SearchClient = SearchClient()) {
         self.client = client
@@ -61,13 +70,23 @@ final class StoragePermissions: ObservableObject {
         }
     }
 
-    func refresh(verifyAccess: Bool = true) async {
-        guard !busy else { return }
-        busy = true
-        error = nil
+    private func set<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<StoragePermissions, Value>, to value: Value) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+
+    func refresh(verifyAccess: Bool = true, interactive: Bool = true) async {
+        guard !busy, !refreshing else { return }
+        refreshing = true
+        if interactive {
+            busy = true
+            set(\.error, to: nil)
+        }
         let wasIndexing = indexing
-        defer { busy = false }
-        await readStatus(verifyAccess: verifyAccess)
+        defer {
+            refreshing = false
+            if interactive { busy = false }
+        }
+        await readStatus(verifyAccess: verifyAccess, recheckReadable: interactive, reportError: interactive || fullAccess == nil)
         if wasIndexing && !indexing {
             NotificationCenter.default.post(name: .searchEngineReloaded, object: nil)
         }
@@ -81,30 +100,21 @@ final class StoragePermissions: ObservableObject {
         return response
     }
 
-    private func readStatus(verifyAccess: Bool = false) async {
+    private func readStatus(verifyAccess: Bool = false, recheckReadable: Bool = false, reportError: Bool = true) async {
         do {
             let response = try await checked(["op": "storage"])
-            fullAccess = response["full_disk_access"] as? Bool
-            activeAccess = response["active_full_disk_access"] as? Bool ?? false
+            let newFullAccess = response["full_disk_access"] as? Bool
+            let newActiveAccess = response["active_full_disk_access"] as? Bool ?? false
             let internalIndex = response["internal"] as? [String: Any] ?? [:]
-            internalBuilding = internalIndex["building"] as? Bool ?? false
-            internalError = internalIndex["error"] as? String
-            internalEntries = internalIndex["entries"] as? Int
-            internalUpdated = (internalIndex["updated_at"] as? NSNumber).flatMap { $0.doubleValue > 0 ? Date(timeIntervalSince1970: $0.doubleValue) : nil }
-            internalCompleted = (internalIndex["indexed_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
-            if let active = internalIndex["automatic"] as? Bool {
-                automaticActive = true
-                automatic = active
-            } else { automaticActive = false }
-            if let settings = response["settings"] as? [String: Any] {
-                supportsSettings = true
-                excludedFolders = settings["excluded"] as? [String] ?? []
-            } else { supportsSettings = false }
+            let automaticValue = internalIndex["automatic"] as? Bool
+            let settings = response["settings"] as? [String: Any]
             var rows: [StorageVolume] = []
             for value in response["volumes"] as? [[String: Any]] ?? [] {
-                guard let path = value["path"] as? String, let name = value["name"] as? String else { continue }
+                guard let path = value["path"] as? String else { continue }
+                let name = Self.resolveVolumeName(value["name"] as? String, path: path)
                 var readable = value["readable"] as? Bool
-                if verifyAccess && authorizedPaths.contains(path) {
+                let shouldCheck = verifyAccess && (authorizedPaths.contains(path) || newActiveAccess) && (recheckReadable || readable != true)
+                if shouldCheck {
                     do {
                         _ = try await checked(["op": "storage-access", "path": path])
                         readable = true
@@ -117,8 +127,33 @@ final class StoragePermissions: ObservableObject {
                     updated: (value["indexed_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) },
                     error: value["error"] as? String))
             }
-            volumes = rows
-        } catch { self.error = error.localizedDescription }
+            set(\.fullAccess, to: newFullAccess)
+            set(\.activeAccess, to: newActiveAccess)
+            set(\.internalBuilding, to: internalIndex["building"] as? Bool ?? false)
+            set(\.internalError, to: internalIndex["error"] as? String)
+            set(\.internalEntries, to: internalIndex["entries"] as? Int)
+            set(\.internalUpdated, to: (internalIndex["updated_at"] as? NSNumber).flatMap { $0.doubleValue > 0 ? Date(timeIntervalSince1970: $0.doubleValue) : nil })
+            set(\.internalCompleted, to: (internalIndex["indexed_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) })
+            set(\.automaticActive, to: automaticValue != nil)
+            if let automaticValue { set(\.automatic, to: automaticValue) }
+            set(\.supportsSettings, to: settings != nil)
+            if let excluded = settings?["excluded"] as? [String] { set(\.excludedFolders, to: excluded) }
+            set(\.volumes, to: rows)
+            set(\.error, to: nil)
+        } catch {
+            if reportError { set(\.error, to: error.localizedDescription) }
+        }
+    }
+
+    private static func resolveVolumeName(_ reported: String?, path: String) -> String {
+        let fallback = (path as NSString).lastPathComponent
+        if let reported, !reported.isEmpty, reported != fallback { return reported }
+        let keys: Set<URLResourceKey> = [.volumeLocalizedNameKey, .volumeNameKey]
+        if let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: keys),
+           let localized = values.volumeLocalizedName ?? values.volumeName, !localized.isEmpty {
+            return localized
+        }
+        return (reported?.isEmpty == false ? reported! : fallback)
     }
 
     func reload() async {
@@ -145,12 +180,15 @@ final class StoragePermissions: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.prompt = L("允许访问")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard url.standardizedFileURL.path == volume.path else {
+        let selectedPath = url.standardizedFileURL.path
+        let resolvedMatch = url.standardizedFileURL.resolvingSymlinksInPath().path
+            == URL(fileURLWithPath: volume.path).resolvingSymlinksInPath().path
+        guard selectedPath == volume.path || resolvedMatch else {
             error = L("请选择磁盘“\(String(describing: volume.name))”的根目录。")
             return
         }
         do {
-            if scopedURLs[url.path] == nil, url.startAccessingSecurityScopedResource() { scopedURLs[url.path] = url }
+            if scopedURLs[volume.path] == nil, url.startAccessingSecurityScopedResource() { scopedURLs[volume.path] = url }
             // Unsandboxed local builds may use ordinary bookmarks while the
             // open panel still records the user's explicit access permission.
             let scoped = try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess], includingResourceValuesForKeys: nil, relativeTo: nil)
@@ -158,9 +196,9 @@ final class StoragePermissions: ObservableObject {
             if let scoped { data = scoped }
             else { data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) }
             var bookmarks = UserDefaults.standard.dictionary(forKey: bookmarkKey) as? [String: Data] ?? [:]
-            bookmarks[url.path] = data
+            bookmarks[volume.path] = data
             UserDefaults.standard.set(bookmarks, forKey: bookmarkKey)
-            authorizedPaths.insert(url.path)
+            authorizedPaths.insert(volume.path)
         } catch { self.error = error.localizedDescription; return }
         busy = true
         error = nil
@@ -270,11 +308,23 @@ struct StorageSettingsView: View {
             }
         }
         .task {
-            await permissions.refresh()
+            await permissions.refresh(verifyAccess: true, interactive: false)
+        }
+        .task(id: permissions.needsPolling) {
+            guard permissions.needsPolling else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
-                await permissions.refresh(verifyAccess: false)
+                await permissions.refresh(verifyAccess: false, interactive: false)
             }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: true, interactive: false) }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: false, interactive: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: true, interactive: false) }
         }
         .onChange(of: permissions.volumes.map(\.path)) { paths in
             if selectedDisk != "/" && !paths.contains(selectedDisk) { selectedDisk = "/" }
@@ -298,8 +348,8 @@ struct StorageSettingsView: View {
                     entries: permissions.internalEntries, updated: permissions.internalUpdated ?? permissions.internalCompleted)
                 ForEach(permissions.volumes) { volume in
                     Divider()
-                    diskRow(volume.name, path: volume.path, symbol: "externaldrive",
-                        status: volume.status, entries: volume.entries, updated: volume.updated)
+                    diskRow(volume.name, path: volume.path, subtitle: volume.isCustomMount ? volume.displayPath : nil,
+                        symbol: "externaldrive", status: volume.status, entries: volume.entries, updated: volume.updated)
                 }
             }
             HStack {
@@ -321,31 +371,38 @@ struct StorageSettingsView: View {
         }
     }
 
-    private func diskRow(_ title: String, path: String, symbol: String, status: String, entries: Int?, updated: Date?) -> some View {
+    private func diskRow(_ title: String, path: String, subtitle: String? = nil, symbol: String, status: String, entries: Int?, updated: Date?) -> some View {
         let selected = selectedDisk == path
         let secondary = selected ? AppAppearance.onAccent.opacity(0.85) : AppAppearance.muted
         return Button { selectedDisk = path } label: {
             HStack(spacing: 10) {
                 Image(systemName: symbol).font(.system(size: 22)).foregroundStyle(secondary)
                     .frame(width: 30).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).lineLimit(1)
-                    HStack(spacing: 10) {
-                        if let entries { Text(L("\(String(describing: entries.formatted())) 项")) }
-                        if let updated { Text(updated.formatted(date: .numeric, time: .shortened)) }
-                    }.font(.system(size: 11)).foregroundStyle(secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    if let subtitle {
+                        Text(subtitle).font(.system(size: 11)).foregroundStyle(secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    if entries != nil || updated != nil {
+                        HStack(spacing: 10) {
+                            if let entries { Text(L("\(String(describing: entries.formatted())) 项")) }
+                            if let updated { Text(updated.formatted(date: .numeric, time: .shortened)) }
+                        }.font(.system(size: 11)).foregroundStyle(secondary)
+                    }
                 }
                 Spacer(minLength: 12)
                 Text(status).font(.system(size: 12)).foregroundStyle(secondary).lineLimit(2)
             }
             .foregroundStyle(selected ? AppAppearance.onAccent : AppAppearance.text)
-            .padding(.horizontal, 10).frame(height: 65)
+            .padding(.horizontal, 10).padding(.vertical, 8).frame(minHeight: 62)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? AppAppearance.selection : .clear,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+        .help(path)
         .accessibilityAddTraits(selectedDisk == path ? .isSelected : [])
     }
 

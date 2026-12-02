@@ -9,7 +9,7 @@ use crate::live::{Applied, Live};
 use crate::query::{Query, Searcher};
 use crate::walk::{self, KIND_DIR, Listing, NONE, RawEnt};
 use std::collections::HashMap;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -427,25 +427,20 @@ impl Engine {
             return Ok(Self::ranked_names(&folder, &complete));
         }
         // A disk's own index serves it (searched once, not followed by the
-        // whole-disk index), so a search scoped to a connected disk reads
+        // whole-disk index), so a search scoped inside a connected disk reads
         // that index only.
-        let external = self.s.volumes.active();
-        let volumes = external.iter().filter(|(root, _)| crate::volumes::scope_for_volume(&mut query.clone(), root.as_os_str().as_bytes()))
-            .map(|(_, live)| live.clone()).collect::<Vec<_>>();
-        if !volumes.is_empty() {
-            let mut inside = query.clone();
-            inside.scope = None;
-            let mut found = Vec::new();
-            for live in volumes {
-                found.extend((Searcher { live: &live }).search(&inside).into_iter().map(|hit| {
-                    let i = hit.idx as usize;
-                    let mut bytes = Vec::new();
-                    live.base.path(i, &mut bytes);
-                    Found { path: PathBuf::from(std::ffi::OsString::from_vec(bytes)), kind: live.base.kind(i),
-                        size: live.base.size_of(i), mtime: live.base.mtime(i), score: hit.score }
-                }));
+        if let Some(scope) = query.scope.as_deref() {
+            let external = self.s.volumes.active();
+            if let Some((_, live)) = external
+                .iter()
+                .filter(|(root, _)| under(scope, root.as_os_str().as_bytes()))
+                .max_by_key(|(root, _)| root.as_os_str().as_bytes().len())
+            {
+                if query.tokens.is_empty() { return Ok(browsing::all(live, &[], query)); }
+                let mut complete = query.clone();
+                complete.limit = usize::MAX;
+                return Ok(Self::ranked_names(live, &complete));
             }
-            return Ok(found);
         }
         if !query.tokens.is_empty() {
             // Reuse indexed candidate selection, name-score caching and the
@@ -518,7 +513,7 @@ impl Engine {
     /// picked from the name index and read, for folders it doesn't cover).
     pub fn grep(&self, q: &Query, g: &Grep) -> Result<(GrepResult, bool), String> {
         let q = &self.configured_query(q);
-        if q.scope.as_ref().is_some_and(|s| s == b"/Volumes" || s.starts_with(b"/Volumes/")) {
+        if q.scope.as_ref().is_some_and(|s| s == b"/Volumes" || s.starts_with(b"/Volumes/") || self.s.volumes.contains_scope(s)) {
             return Ok((content::verify(g, &self.s.volumes.content_paths(q), q.limit), false));
         }
         WARM_UNTIL.store(0, Ordering::Relaxed);
