@@ -240,7 +240,7 @@ private struct AppearanceModeCard: View {
                 Spacer(minLength: 0)
             }
             .padding(4)
-            .frame(width: 20, maxHeight: .infinity, alignment: .topLeading)
+            .frame(width: 20, height: 42, alignment: .topLeading)
             .background(bar)
 
             VStack(alignment: .leading, spacing: 4) {
