@@ -85,6 +85,7 @@ struct SearchResultsTable: NSViewRepresentable {
         private var scrollToTopRevision = -1
         private var theme: ThemeColor?
         private var languageCode: String?
+        private var scale: CGFloat = AppAppearance.scale
         private var highlightSpec = SearchHighlightSpec.empty
         private var changingSelection = false
         private var changingSort = false
@@ -126,9 +127,18 @@ struct SearchResultsTable: NSViewRepresentable {
                 table.enumerateAvailableRowViews { _, row in visible.insert(row) }
                 table.reloadData(forRowIndexes: visible, columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
             }
-            if table.rowHeight != AppAppearance.rowHeight {
+            let scaleChanged = scale != AppAppearance.scale
+            if scaleChanged { scale = AppAppearance.scale }
+            if table.rowHeight != AppAppearance.rowHeight || scaleChanged {
                 table.rowHeight = AppAppearance.rowHeight
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
+                if scaleChanged {
+                    table.enumerateAvailableRowViews { row, _ in
+                        for case let cell as ResultCell in row.subviews {
+                            cell.updateScale(selected: row.isSelected)
+                        }
+                    }
+                }
                 scheduleViewport()
             }
             let nextHighlight = SearchHighlightSpec(
@@ -218,7 +228,7 @@ struct SearchResultsTable: NSViewRepresentable {
             let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? ResultCell ?? ResultCell(column: column)
             cell.identifier = identifier
             let isSelected = tableView.selectedRow == row
-            cell.updateAppearance(selected: isSelected)
+            cell.updateScale(selected: isSelected)
             let hit = rows[row]
             cell.moreAction = { [weak self] button in
                 guard let self, let table = self.table, let current = self.model.row(for: hit.path) else { return }
@@ -435,17 +445,23 @@ private final class ResultCell: NSTableCellView {
     private var resultSelected = false
     private var rawName = ""
     private var highlightSpec = SearchHighlightSpec.empty
+    private var appliedScale: CGFloat = 0
     private var moreButton: NSButton?
-    private static let nameFont = NSFont.systemFont(ofSize: 15, weight: .regular)
+    private var iconWidthConstraint: NSLayoutConstraint?
+    private var iconHeightConstraint: NSLayoutConstraint?
+    private var textCenterYConstraint: NSLayoutConstraint?
+    private var subtitleTopConstraint: NSLayoutConstraint?
+    private static var nameFont: NSFont { .systemFont(ofSize: AppAppearance.bodyFontSize, weight: .regular) }
     init(column: ResultColumn) {
         self.column = column
+        self.appliedScale = AppAppearance.scale
         super.init(frame: .zero)
         let text = NSTextField(labelWithString: "")
         text.translatesAutoresizingMaskIntoConstraints = false
         text.maximumNumberOfLines = 1
         text.cell?.usesSingleLineMode = true
         text.lineBreakMode = column == .name || column == .path ? .byTruncatingMiddle : .byTruncatingTail
-        text.font = column == .name ? Self.nameFont : .systemFont(ofSize: 12)
+        text.font = column == .name ? Self.nameFont : .systemFont(ofSize: AppAppearance.controlFontSize)
         text.textColor = column == .name || column == .path ? AppAppearance.nativeText : AppAppearance.nativeMuted
         if column == .size { text.alignment = .right }
         textField = text
@@ -458,25 +474,32 @@ private final class ResultCell: NSTableCellView {
             image.imageScaling = .scaleProportionallyDown
             imageView = image
             addSubview(image)
+            let iconSize = AppAppearance.scaled(32)
+            let widthConstraint = image.widthAnchor.constraint(equalToConstant: iconSize)
+            let heightConstraint = image.heightAnchor.constraint(equalToConstant: iconSize)
+            iconWidthConstraint = widthConstraint
+            iconHeightConstraint = heightConstraint
             NSLayoutConstraint.activate([
                 image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
                 image.centerYAnchor.constraint(equalTo: centerYAnchor),
-                image.widthAnchor.constraint(equalToConstant: 36), image.heightAnchor.constraint(equalToConstant: 36),
+                widthConstraint, heightConstraint,
             ])
             leading = image.trailingAnchor
-            inset = 18
+            inset = 14
             let detail = NSTextField(labelWithString: "")
             detail.translatesAutoresizingMaskIntoConstraints = false
-            detail.font = .systemFont(ofSize: 12)
+            detail.font = .systemFont(ofSize: AppAppearance.captionFontSize)
             detail.textColor = AppAppearance.nativeMuted
             detail.lineBreakMode = .byTruncatingMiddle
             detail.maximumNumberOfLines = 1
             addSubview(detail)
             subtitle = detail
+            let topConstraint = detail.topAnchor.constraint(equalTo: centerYAnchor, constant: AppAppearance.scaled(2))
+            subtitleTopConstraint = topConstraint
             NSLayoutConstraint.activate([
                 detail.leadingAnchor.constraint(equalTo: leading, constant: inset),
                 detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-                detail.topAnchor.constraint(equalTo: centerYAnchor, constant: 2),
+                topConstraint,
             ])
         }
         var trailing = trailingAnchor
@@ -497,11 +520,29 @@ private final class ResultCell: NSTableCellView {
             ])
             trailing = button.leadingAnchor
         }
+        let centerY = text.centerYAnchor.constraint(equalTo: centerYAnchor, constant: column == .name ? -AppAppearance.scaled(8.5) : 0)
+        textCenterYConstraint = centerY
         NSLayoutConstraint.activate([
             text.leadingAnchor.constraint(equalTo: leading, constant: inset),
             text.trailingAnchor.constraint(equalTo: trailing, constant: -6),
-            text.centerYAnchor.constraint(equalTo: centerYAnchor, constant: column == .name ? -10 : 0),
+            centerY,
         ])
+    }
+    func updateScale(selected: Bool) {
+        if appliedScale != AppAppearance.scale {
+            appliedScale = AppAppearance.scale
+            if column == .name {
+                let iconSize = AppAppearance.scaled(32)
+                iconWidthConstraint?.constant = iconSize
+                iconHeightConstraint?.constant = iconSize
+                textCenterYConstraint?.constant = -AppAppearance.scaled(8.5)
+                subtitleTopConstraint?.constant = AppAppearance.scaled(2)
+                subtitle?.font = .systemFont(ofSize: AppAppearance.captionFontSize)
+            } else {
+                textField?.font = .systemFont(ofSize: AppAppearance.controlFontSize)
+            }
+        }
+        updateAppearance(selected: selected)
     }
     func setName(_ name: String, highlight: SearchHighlightSpec, selected: Bool) {
         rawName = name

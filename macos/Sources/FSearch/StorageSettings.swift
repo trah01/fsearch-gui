@@ -9,11 +9,14 @@ struct StorageSettingsView: View {
 
     var body: some View {
         SettingsPane {
-            diskSection
+            localSection
+            if !permissions.volumes.isEmpty {
+                externalSection
+            }
             exclusionsSection
             permissionSection
             if let error = permissions.error {
-                Text(error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled)
+                Text(error).font(.system(size: AppAppearance.controlFontSize)).foregroundStyle(.red).textSelection(.enabled)
             }
         }
         .task {
@@ -37,11 +40,11 @@ struct StorageSettingsView: View {
         }
     }
 
-    private var diskSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private var localSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(L("磁盘"))
-                    .font(.system(size: 12, weight: .semibold))
+                Text(permissions.volumes.isEmpty ? L("磁盘") : L("本机位置"))
+                    .font(.system(size: AppAppearance.sectionFontSize, weight: .semibold))
                     .foregroundStyle(AppAppearance.muted)
                     .padding(.leading, 4)
                 Spacer()
@@ -53,7 +56,6 @@ struct StorageSettingsView: View {
             SettingsGroupCard {
                 diskRow(
                     title: L("内置硬盘"),
-                    subtitle: nil,
                     detail: internalSummary,
                     error: permissions.internalError,
                     help: "/",
@@ -66,11 +68,10 @@ struct StorageSettingsView: View {
                     onRefresh: { Task { await permissions.rebuild(nil) } }
                 )
                 if permissions.iCloudAvailable {
-                    SettingsDivider(leading: 58)
+                    SettingsDivider(leading: AppAppearance.scaled(54))
                     let iCloudPending = permissions.pendingVolumes.contains(SearchModel.cloudPath)
                     diskRow(
                         title: L("iCloud 云盘"),
-                        subtitle: nil,
                         detail: iCloudSummary,
                         error: nil,
                         help: SearchModel.cloudPath,
@@ -83,15 +84,36 @@ struct StorageSettingsView: View {
                         onRefresh: { Task { await permissions.rebuild(nil) } }
                     )
                 }
-                ForEach(permissions.volumes) { volume in
-                    SettingsDivider(leading: 58)
+            }
+            if (!permissions.supportsSettings || !permissions.automaticActive) && !permissions.busy && permissions.fullAccess != nil {
+                HStack {
+                    SettingsNote(L("当前搜索引擎需要重新载入，才能使用新的索引设置。"))
+                    Spacer()
+                    Button(L("重新载入")) { Task { await permissions.reload() } }
+                        .controlSize(.small)
+                        .disabled(permissions.indexing)
+                }
+            }
+        }
+    }
+
+    private var externalSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("外置与挂载磁盘"))
+                .font(.system(size: AppAppearance.sectionFontSize, weight: .semibold))
+                .foregroundStyle(AppAppearance.muted)
+                .padding(.leading, 4)
+            SettingsGroupCard {
+                ForEach(Array(permissions.volumes.enumerated()), id: \.element.id) { index, volume in
+                    if index > 0 { SettingsDivider(leading: AppAppearance.scaled(54)) }
                     let pending = permissions.pendingVolumes.contains(volume.path)
+                    let displayTitle = permissions.displayName(for: volume)
+                    let tooltip = permissions.hasAlias(for: volume) ? "\(volume.name)\n\(volume.path)" : volume.path
                     diskRow(
-                        title: volume.name,
-                        subtitle: volume.isCustomMount ? volume.displayPath : nil,
+                        title: displayTitle,
                         detail: volume.summary,
                         error: volume.error,
-                        help: volume.path,
+                        help: tooltip,
                         symbol: "externaldrive",
                         active: volume.enabled || volume.building,
                         loading: volume.building || pending,
@@ -103,15 +125,16 @@ struct StorageSettingsView: View {
                         ),
                         onRefresh: { permissions.refreshVolume(volume) }
                     )
-                }
-            }
-            if (!permissions.supportsSettings || !permissions.automaticActive) && !permissions.busy && permissions.fullAccess != nil {
-                HStack {
-                    SettingsNote(L("当前搜索引擎需要重新载入，才能使用新的索引设置。"))
-                    Spacer()
-                    Button(L("重新载入")) { Task { await permissions.reload() } }
-                        .controlSize(.small)
-                        .disabled(permissions.indexing)
+                    .contextMenu {
+                        Button(L("设置别名…")) { permissions.promptAlias(for: volume) }
+                        if permissions.hasAlias(for: volume) {
+                            Button(L("恢复原名")) { permissions.setAlias(nil, for: volume) }
+                        }
+                        Divider()
+                        Button(L("在访达中显示")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: volume.path)])
+                        }
+                    }
                 }
             }
         }
@@ -147,7 +170,6 @@ struct StorageSettingsView: View {
 
     private func diskRow(
         title: String,
-        subtitle: String?,
         detail: String,
         error: String?,
         help: String,
@@ -159,42 +181,36 @@ struct StorageSettingsView: View {
         isOn: Binding<Bool>,
         onRefresh: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let badgeSize = AppAppearance.scaled(28)
+        return HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(active ? AppAppearance.accent : AppAppearance.iconBadgeMuted)
-                .frame(width: 32, height: 32)
+                .frame(width: badgeSize, height: badgeSize)
                 .overlay {
                     Image(systemName: symbol)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: AppAppearance.scaled(13.5), weight: .medium))
                         .foregroundStyle(active ? AppAppearance.onAccent : AppAppearance.muted)
                 }
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: AppAppearance.bodyFontSize, weight: .medium))
                     .foregroundStyle(AppAppearance.text)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AppAppearance.muted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(.system(size: AppAppearance.controlFontSize))
                     .foregroundStyle(AppAppearance.muted)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if let error {
                     Text(error)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: AppAppearance.captionFontSize))
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 14)
             HStack(spacing: 8) {
                 RefreshIconButton(loading: loading, disabled: refreshDisabled, action: onRefresh)
                 Toggle(title, isOn: isOn)
@@ -205,16 +221,16 @@ struct StorageSettingsView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(minHeight: 54)
+        .padding(.vertical, AppAppearance.scaled(9))
+        .frame(minHeight: AppAppearance.scaled(52))
         .help(help)
     }
 
     private var exclusionsSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(L("排除文件夹"))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: AppAppearance.sectionFontSize, weight: .semibold))
                     .foregroundStyle(AppAppearance.muted)
                     .padding(.leading, 4)
                 Spacer()
@@ -230,24 +246,27 @@ struct StorageSettingsView: View {
             SettingsGroupCard {
                 if permissions.visibleExcludedFolders.isEmpty {
                     Text(L("未排除任何文件夹"))
-                        .font(.system(size: 12))
+                        .font(.system(size: AppAppearance.controlFontSize))
                         .foregroundStyle(AppAppearance.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, AppAppearance.scaled(11))
                 } else {
                     ForEach(Array(permissions.visibleExcludedFolders.enumerated()), id: \.element) { index, path in
-                        if index > 0 { SettingsDivider(leading: 38) }
+                        if index > 0 { SettingsDivider(leading: AppAppearance.scaled(38)) }
                         Button { selectedExclusion = path } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "folder")
+                                    .font(.system(size: AppAppearance.controlFontSize))
                                     .foregroundStyle(selectedExclusion == path ? AppAppearance.onAccent.opacity(0.85) : AppAppearance.muted)
-                                Text(path).lineLimit(1).truncationMode(.middle)
+                                Text(path)
+                                    .font(.system(size: AppAppearance.controlFontSize))
+                                    .lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 0)
                             }
                             .foregroundStyle(selectedExclusion == path ? AppAppearance.onAccent : AppAppearance.text)
                             .padding(.horizontal, 14)
-                            .frame(height: 34)
+                            .frame(height: AppAppearance.scaled(34))
                             .background(selectedExclusion == path ? AppAppearance.selection : .clear)
                             .contentShape(Rectangle())
                         }.buttonStyle(.plain).help(path)
@@ -260,51 +279,56 @@ struct StorageSettingsView: View {
     }
 
     private var permissionSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SettingsGroupCard {
-                HStack(spacing: 12) {
-                    let granted = permissions.fullAccess == true && permissions.activeAccess
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(granted ? AppAppearance.accent : AppAppearance.iconBadgeMuted)
-                        .frame(width: 32, height: 32)
-                        .overlay {
-                            Image(systemName: "lock.shield")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(granted ? AppAppearance.onAccent : AppAppearance.muted)
-                        }
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("完全磁盘访问")).font(.system(size: 13.5, weight: .medium))
-                        Text(permissions.fullAccess == nil ? L("正在检查…") : permissions.fullAccess == true ? L("已允许") : L("未允许"))
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppAppearance.muted)
+        let granted = permissions.fullAccess == true && permissions.activeAccess
+        let badgeSize = AppAppearance.scaled(28)
+        return SettingsSection(L("访问权限")) {
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(granted ? AppAppearance.accent : AppAppearance.iconBadgeMuted)
+                    .frame(width: badgeSize, height: badgeSize)
+                    .overlay {
+                        Image(systemName: "lock.shield")
+                            .font(.system(size: AppAppearance.scaled(13.5), weight: .medium))
+                            .foregroundStyle(granted ? AppAppearance.onAccent : AppAppearance.muted)
                     }
-                    Spacer(minLength: 12)
-                    if granted {
-                        Menu(L("权限选项")) {
-                            Button(L("检查权限")) { Task { await permissions.refresh() } }
-                            Button(L("显示应用位置"), action: permissions.showApplication)
-                            Button(L("重新载入权限")) { Task { await permissions.reload() } }
-                        }.fixedSize().disabled(permissions.busy || permissions.indexing)
-                    } else {
-                        Button(L("打开系统设置"), action: permissions.requestFullAccess)
-                    }
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("完全磁盘访问"))
+                        .font(.system(size: AppAppearance.bodyFontSize, weight: .medium))
+                        .foregroundStyle(AppAppearance.text)
+                    Text(permissions.fullAccess == nil ? L("正在检查…") : permissions.fullAccess == true ? L("已允许") : L("未允许"))
+                        .font(.system(size: AppAppearance.controlFontSize))
+                        .foregroundStyle(AppAppearance.muted)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                Spacer(minLength: 12)
+                if granted {
+                    Menu(L("权限选项")) {
+                        Button(L("检查权限")) { Task { await permissions.refresh() } }
+                        Button(L("显示应用位置"), action: permissions.showApplication)
+                        Button(L("重新载入权限")) { Task { await permissions.reload() } }
+                    }.fixedSize().disabled(permissions.busy || permissions.indexing)
+                } else {
+                    Button(L("打开系统设置"), action: permissions.requestFullAccess)
+                }
             }
-            if permissions.fullAccess != true || !permissions.activeAccess {
-                HStack {
-                    if permissions.fullAccess == true {
-                        SettingsNote(L("权限已更新，请重新载入。"))
-                    }
-                    Spacer()
+            .padding(.horizontal, 14)
+            .padding(.vertical, AppAppearance.scaled(10))
+
+            if !granted {
+                SettingsDivider()
+                HStack(spacing: 8) {
+                    Text(permissions.fullAccess == true ? L("权限已更新，请重新载入。") : L("权限操作"))
+                        .font(.system(size: AppAppearance.controlFontSize))
+                        .foregroundStyle(AppAppearance.muted)
+                    Spacer(minLength: 12)
                     Button(L("显示应用位置"), action: permissions.showApplication)
                         .controlSize(.small)
                     Button(L("重新载入权限")) { Task { await permissions.reload() } }
                         .controlSize(.small)
                         .disabled(permissions.busy || permissions.indexing)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, AppAppearance.scaled(9))
             }
         }
     }
@@ -323,9 +347,9 @@ private struct RefreshIconButton: View {
             } else {
                 Button(action: action) {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: AppAppearance.scaled(12.5), weight: .medium))
                         .foregroundStyle(hovered && !disabled ? AppAppearance.text : AppAppearance.muted)
-                        .frame(width: 26, height: 26)
+                        .frame(width: AppAppearance.scaled(26), height: AppAppearance.scaled(26))
                         .background(hovered && !disabled ? AppAppearance.separator : .clear, in: Circle())
                         .contentShape(Circle())
                 }
@@ -337,6 +361,6 @@ private struct RefreshIconButton: View {
                 .accessibilityLabel(L("更新索引"))
             }
         }
-        .frame(width: 26, height: 26)
+        .frame(width: AppAppearance.scaled(26), height: AppAppearance.scaled(26))
     }
 }

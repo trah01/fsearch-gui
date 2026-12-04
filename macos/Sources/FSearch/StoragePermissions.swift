@@ -63,10 +63,12 @@ final class StoragePermissions: ObservableObject {
     /// The engine's own setting: false until it answers with one (an older engine).
     @Published private(set) var automaticActive = false
     @Published private(set) var excludedFolders: [String] = []
+    @Published private(set) var volumeAliases: [String: String] = [:]
     @Published private(set) var supportsSettings = false
     @Published var error: String?
     private let client: SearchClient
     private let bookmarkKey = "FSearch.storageAccessBookmarks"
+    private let aliasKey = "FSearch.volumeAliases"
     private var authorizedPaths = Set<String>()
     private var scopedURLs: [String: URL] = [:]
     private var refreshing = false
@@ -78,6 +80,7 @@ final class StoragePermissions: ObservableObject {
 
     init(client: SearchClient = SearchClient()) {
         self.client = client
+        self.volumeAliases = UserDefaults.standard.dictionary(forKey: aliasKey) as? [String: String] ?? [:]
         let bookmarks = UserDefaults.standard.dictionary(forKey: bookmarkKey) as? [String: Data] ?? [:]
         for data in bookmarks.values {
             var stale = false
@@ -280,6 +283,63 @@ final class StoragePermissions: ObservableObject {
     func requestFullAccess() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    func displayName(for volume: StorageVolume) -> String {
+        if let alias = volumeAliases[volume.path], !alias.isEmpty { return alias }
+        return volume.name
+    }
+
+    func displayName(forScope path: String) -> String {
+        if path.isEmpty { return L("这台 Mac") }
+        if path == SearchModel.cloudPath { return L("iCloud 云盘") }
+        if let alias = volumeAliases[path], !alias.isEmpty { return alias }
+        if let volume = volumes.first(where: { $0.path == path }) { return volume.name }
+        return (path as NSString).lastPathComponent
+    }
+
+    func hasAlias(for volume: StorageVolume) -> Bool {
+        if let alias = volumeAliases[volume.path], !alias.isEmpty { return true }
+        return false
+    }
+
+    func setAlias(_ alias: String?, for volume: StorageVolume) {
+        let trimmed = alias?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var updated = volumeAliases
+        if trimmed.isEmpty || trimmed == volume.name {
+            updated.removeValue(forKey: volume.path)
+        } else {
+            updated[volume.path] = trimmed
+        }
+        guard updated != volumeAliases else { return }
+        volumeAliases = updated
+        UserDefaults.standard.set(updated, forKey: aliasKey)
+    }
+
+    func promptAlias(for volume: StorageVolume) {
+        let alert = NSAlert()
+        alert.messageText = L("设置别名")
+        alert.informativeText = volume.name
+        alert.addButton(withTitle: L("好"))
+        alert.addButton(withTitle: L("取消"))
+        let hadAlias = hasAlias(for: volume)
+        if hadAlias {
+            alert.addButton(withTitle: L("恢复原名"))
+        }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.placeholderString = volume.name
+        field.stringValue = volumeAliases[volume.path] ?? ""
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        alert.accessoryView = field
+        alert.layout()
+        alert.window.initialFirstResponder = field
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            setAlias(field.stringValue, for: volume)
+        } else if hadAlias && response == .alertThirdButtonReturn {
+            setAlias(nil, for: volume)
+        }
     }
 
     func showApplication() { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }

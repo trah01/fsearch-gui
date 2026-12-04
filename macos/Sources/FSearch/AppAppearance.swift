@@ -49,16 +49,28 @@ enum AppAppearance {
 
     static let border = Color(nsColor: native(0xDADCE0, 0x48484A))
     static let shadow = Color(nsColor: native(0x000000, 0x000000, alpha: 0.13))
+    static var scale: CGFloat { AppearanceSettings.savedScale.factor }
+    static func scaled(_ base: CGFloat) -> CGFloat { (base * scale * 2).rounded() / 2 }
+
+    // Unified 5-tier typography hierarchy across all windows & panels.
+    static var titleFontSize: CGFloat { scaled(15) }
+    static var bodyFontSize: CGFloat { scaled(13) }
+    static var controlFontSize: CGFloat { scaled(12) }
+    static var sectionFontSize: CGFloat { scaled(11.5) }
+    static var captionFontSize: CGFloat { scaled(11) }
+
     static let corner: CGFloat = 22
     static let cardCorner: CGFloat = 10
-    static let controlHeight: CGFloat = 28
     static let controlCorner: CGFloat = 8
-    static let searchHeight: CGFloat = 34
     static let searchCorner: CGFloat = 9
-    static let searchFontSize: CGFloat = 15
-    static let sidebarFontSize: CGFloat = 12
-    static let sidebarRowHeight: CGFloat = 32
-    static var rowHeight: CGFloat { UserDefaults.standard.bool(forKey: "FSearch.compactRows") ? 44 : 54 }
+    static var controlHeight: CGFloat { scaled(28) }
+    static var filterBarHeight: CGFloat { scaled(38) }
+    static var statusBarHeight: CGFloat { scaled(28) }
+    static var searchHeight: CGFloat { scaled(34) }
+    static var searchFontSize: CGFloat { bodyFontSize }
+    static var sidebarFontSize: CGFloat { bodyFontSize }
+    static var sidebarRowHeight: CGFloat { scaled(30) }
+    static var rowHeight: CGFloat { scaled(UserDefaults.standard.bool(forKey: "FSearch.compactRows") ? 42 : 52) }
     static let rowAlternate = native(0xE5E5EA, 0x2C2C2E, alpha: 0.22)
     static let nativeText = native(0x202020, 0xF2F2F2)
     static let nativeMuted = native(0x6E6E73, 0xA1A1A6)
@@ -102,9 +114,9 @@ struct FilterChipButtonStyle: ButtonStyle {
                 ? AppAppearance.accent.opacity(0.25)
                 : AppAppearance.border.opacity(hovered ? 0.95 : 0.78)
             configuration.label
-                .font(.system(size: 12, weight: active ? .medium : .regular))
+                .font(.system(size: AppAppearance.controlFontSize, weight: active ? .medium : .regular))
                 .foregroundStyle(active ? AppAppearance.onAccent : enabled ? AppAppearance.text : AppAppearance.muted)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, AppAppearance.scaled(10))
                 .frame(height: AppAppearance.controlHeight)
                 .background(fill, in: shape)
                 .overlay(shape.strokeBorder(stroke, lineWidth: 0.8).allowsHitTesting(false))
@@ -145,7 +157,7 @@ struct FloatingButtonStyle: ButtonStyle {
                 : destructive ? AppAppearance.destructive.opacity(hovered ? 0.5 : 0.32) : AppAppearance.border.opacity(hovered ? 0.95 : 0.75)
             configuration.label
                 .foregroundStyle(prominent ? AppAppearance.onAccent : destructive ? AppAppearance.destructive : AppAppearance.text)
-                .padding(.horizontal, 10).padding(.vertical, 7)
+                .padding(.horizontal, AppAppearance.scaled(10)).padding(.vertical, AppAppearance.scaled(7))
                 .background(fill, in: shape)
                 .overlay(shape.strokeBorder(stroke, lineWidth: 0.8).allowsHitTesting(false))
                 .contentShape(shape)

@@ -43,7 +43,7 @@ struct AdvancedSearchView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text(L("高级筛选")).font(.system(size: 14, weight: .semibold))
+                Text(L("高级筛选")).font(.system(size: AppAppearance.titleFontSize, weight: .semibold))
                 Spacer()
                 Button(L("重置"), action: reset)
             }
@@ -102,7 +102,7 @@ struct AdvancedSearchView: View {
                     }
                 }
             }
-            if let error { Text(error).font(.system(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let error { Text(error).font(.system(size: AppAppearance.controlFontSize)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             Divider()
             HStack {
                 Spacer()
@@ -110,8 +110,8 @@ struct AdvancedSearchView: View {
                 Button(L("Apply"), action: apply).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }
-        .font(.system(size: 13))
-        .padding(20).frame(width: Localization.languageCode == "en" ? 580 : 520)
+        .font(.system(size: AppAppearance.bodyFontSize))
+        .padding(20).frame(width: AppAppearance.scaled(Localization.languageCode == "en" ? 580 : 520))
         .background(AppAppearance.background)
         .foregroundStyle(AppAppearance.text)
         .tint(AppAppearance.accent)

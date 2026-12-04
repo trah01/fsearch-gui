@@ -5,7 +5,7 @@ import QuickLook
 struct SearchView: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject var model: SearchModel
-    let permissions: StoragePermissions
+    @ObservedObject var permissions: StoragePermissions
     @ObservedObject private var appearance = AppearanceSettings.shared
     @State private var searchFocus = 0
     @State private var previewURL: URL?
@@ -120,7 +120,7 @@ struct SearchView: View {
 
     private var sidebarToggle: some View {
         Button { showSidebar.toggle() } label: {
-            Image(systemName: "sidebar.left").font(.system(size: 14, weight: .regular))
+            Image(systemName: "sidebar.left").font(.system(size: AppAppearance.scaled(14), weight: .regular))
         }
         .buttonStyle(WindowToolbarButtonStyle(active: showSidebar))
         .help(showSidebar ? L("隐藏侧边栏") : L("显示侧边栏"))
@@ -146,11 +146,11 @@ struct SearchView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 15)).foregroundStyle(AppAppearance.muted)
-                .frame(width: 18).accessibilityHidden(true)
+                .font(.system(size: AppAppearance.scaled(14))).foregroundStyle(AppAppearance.muted)
+                .frame(width: AppAppearance.scaled(18)).accessibilityHidden(true)
             NativeSearchField(text: $model.query, focus: searchFocus,
                 compositionChanged: model.setQueryComposition, submit: model.search)
-                .frame(maxWidth: .infinity).frame(height: 22)
+                .frame(maxWidth: .infinity).frame(height: AppAppearance.scaled(22))
             if !model.query.isEmpty {
                 Button { model.query = ""; searchFocus += 1 } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -193,7 +193,7 @@ struct SearchView: View {
             directoriesFirstButton.fixedSize()
             sortButton.fixedSize()
         }
-        .frame(height: 38)
+        .frame(height: AppAppearance.filterBarHeight)
         .padding(.horizontal, 12)
     }
 
@@ -241,9 +241,9 @@ struct SearchView: View {
             .filterChip(active: model.category != .all)
             if model.category == .custom {
                 TextField("pdf, docx, xlsx", text: $model.extensions)
-                    .textFieldStyle(.plain).font(.system(size: 12))
+                    .textFieldStyle(.plain).font(.system(size: AppAppearance.controlFontSize))
                     .focused($extensionsFocused)
-                    .padding(.horizontal, 10).frame(width: 180, height: AppAppearance.controlHeight)
+                    .padding(.horizontal, 10).frame(width: AppAppearance.scaled(180), height: AppAppearance.controlHeight)
                     .background(AppAppearance.settingsGroup, in: RoundedRectangle(cornerRadius: AppAppearance.controlCorner, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: AppAppearance.controlCorner, style: .continuous)
                         .strokeBorder(extensionsFocused ? AppAppearance.accent : AppAppearance.border.opacity(0.8), lineWidth: 0.8)
@@ -262,7 +262,7 @@ struct SearchView: View {
             PopupAction(L("选择文件夹…"), perform: model.chooseFolder),
             PopupAction(L("输入文件夹路径…")) { scopeDraft = model.scope; showScopeEditor = true }
         ]) {
-            Text(model.scope.isEmpty ? L("这台 Mac") : (model.scope as NSString).lastPathComponent)
+            Text(permissions.displayName(forScope: model.scope))
                 .lineLimit(1).truncationMode(.middle).frame(maxWidth: 95)
         }
             .filterChip(active: !model.scope.isEmpty)
@@ -339,19 +339,19 @@ struct SearchView: View {
             if model.hits.isEmpty {
                 VStack(spacing: 14) {
                     if let error = model.error {
-                        Image(systemName: "exclamationmark.triangle").font(.system(size: 26))
+                        Image(systemName: "exclamationmark.triangle").font(.system(size: AppAppearance.scaled(26)))
                         Text(error).multilineTextAlignment(.center).textSelection(.enabled)
                         Button(L("重试"), action: model.retrySearch)
                     } else if model.busy || model.loadingMore {
                         ProgressView().controlSize(.small)
                         Text(L("正在搜索…"))
                     } else {
-                        Image(systemName: "magnifyingglass").font(.system(size: 30, weight: .light))
+                        Image(systemName: "magnifyingglass").font(.system(size: AppAppearance.scaled(30), weight: .light))
                         Text(model.category == .custom && model.extensions.isEmpty ? L("请输入文件后缀") : L("没有找到匹配的文件"))
                         Button(L("清除筛选"), action: model.resetFilters)
                     }
                 }
-                .font(.system(size: 13)).foregroundStyle(.secondary).padding(30).frame(maxWidth: 420)
+                .font(.system(size: AppAppearance.bodyFontSize)).foregroundStyle(.secondary).padding(30).frame(maxWidth: 420)
             }
         }
     }
@@ -381,8 +381,8 @@ struct SearchView: View {
                     .layoutPriority(-1)
             }
         }
-        .font(.system(size: 11)).foregroundStyle(.secondary).buttonStyle(.borderless)
-        .padding(.horizontal, 14).frame(height: 28)
+        .font(.system(size: AppAppearance.captionFontSize)).foregroundStyle(.secondary).buttonStyle(.borderless)
+        .padding(.horizontal, 14).frame(height: AppAppearance.statusBarHeight)
     }
 }
 
@@ -400,7 +400,7 @@ private struct StatusBarPathButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: isDirectory ? "folder" : "doc")
-                    .font(.system(size: 10))
+                    .font(.system(size: AppAppearance.scaled(10.5)))
                 Text(abbreviatedPath)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -430,9 +430,9 @@ private struct AdvancedSearchButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: AppAppearance.controlFontSize, weight: .medium))
             .foregroundStyle(active ? AppAppearance.onAccent : AppAppearance.text)
-            .padding(.horizontal, 8).frame(height: 26)
+            .padding(.horizontal, 8).frame(height: AppAppearance.scaled(24))
             .background(active ? AppAppearance.selection : Color.primary.opacity(configuration.isPressed ? 0.14 : hovered ? 0.08 : 0),
                         in: RoundedRectangle(cornerRadius: 5))
             .overlay(RoundedRectangle(cornerRadius: 5)

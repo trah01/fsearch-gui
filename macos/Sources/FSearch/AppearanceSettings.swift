@@ -40,10 +40,28 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum InterfaceScale: String, CaseIterable, Identifiable {
+    case small = "90%"
+    case standard = "100%"
+    case large = "110%"
+    case extraLarge = "120%"
+    var id: String { rawValue }
+    var title: String { rawValue }
+    var factor: CGFloat {
+        switch self {
+        case .small: return 0.90
+        case .standard: return 1.00
+        case .large: return 1.10
+        case .extraLarge: return 1.20
+        }
+    }
+}
+
 final class AppearanceSettings: ObservableObject {
     static let shared = AppearanceSettings()
     private static let modeKey = "FSearch.appearanceMode"
     static let themeKey = "FSearch.themeColor"
+    static let scaleKey = "FSearch.interfaceScale"
 
     @Published var mode: AppearanceMode {
         didSet {
@@ -59,20 +77,28 @@ final class AppearanceSettings: ObservableObject {
         didSet { UserDefaults.standard.set(compactRows, forKey: "FSearch.compactRows") }
     }
 
+    @Published var interfaceScale: InterfaceScale {
+        didSet { UserDefaults.standard.set(interfaceScale.rawValue, forKey: Self.scaleKey) }
+    }
+
     private init() {
         compactRows = UserDefaults.standard.bool(forKey: "FSearch.compactRows")
         mode = AppearanceMode(rawValue: UserDefaults.standard.string(forKey: Self.modeKey) ?? "") ?? .system
         theme = Self.savedTheme
+        interfaceScale = Self.savedScale
     }
 
     static var savedTheme: ThemeColor {
         ThemeColor(rawValue: UserDefaults.standard.string(forKey: themeKey) ?? "") ?? .blue
     }
+    static var savedScale: InterfaceScale {
+        InterfaceScale(rawValue: UserDefaults.standard.string(forKey: scaleKey) ?? "") ?? .standard
+    }
     func applyAppearance() {
         let target = mode.nativeAppearance
         if NSApp.appearance?.name != target?.name { NSApp.appearance = target }
     }
-    func reset() { mode = .system; theme = .blue; compactRows = false }
+    func reset() { mode = .system; theme = .blue; compactRows = false; interfaceScale = .standard }
 }
 
 struct AppearanceSettingsView: View {
@@ -97,7 +123,7 @@ struct AppearanceSettingsView: View {
                 SettingsDivider()
                 HStack(alignment: .center, spacing: 14) {
                     Text(L("外观"))
-                        .font(.system(size: 13))
+                        .font(.system(size: AppAppearance.bodyFontSize))
                         .foregroundStyle(AppAppearance.text)
                     Spacer(minLength: 12)
                     HStack(spacing: 10) {
@@ -118,6 +144,17 @@ struct AppearanceSettingsView: View {
                 }
             }
             SettingsSection(L("界面布局")) {
+                SettingsRow(L("界面缩放")) {
+                    Picker(L("界面缩放"), selection: $appearance.interfaceScale) {
+                        ForEach(InterfaceScale.allCases) { scale in
+                            Text(scale.title).tag(scale)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: AppAppearance.scaled(220))
+                }
+                SettingsDivider()
                 SettingsRow(L("列表行距")) {
                     Picker(L("列表行距"), selection: $appearance.compactRows) {
                         Text(L("标准")).tag(false)
@@ -125,7 +162,7 @@ struct AppearanceSettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 148)
+                    .frame(width: AppAppearance.scaled(148))
                 }
                 SettingsDivider()
                 SettingsRow(L("显示左侧栏")) {
@@ -199,7 +236,7 @@ private struct AppearanceModeCard: View {
                             .strokeBorder(selected ? AppAppearance.accent : AppAppearance.border, lineWidth: selected ? 2 : 1)
                     )
                 Text(mode.rawValue.localized)
-                    .font(.system(size: 11, weight: selected ? .medium : .regular))
+                    .font(.system(size: AppAppearance.captionFontSize, weight: selected ? .medium : .regular))
                     .foregroundStyle(selected ? AppAppearance.text : AppAppearance.muted)
                     .lineLimit(1)
             }

@@ -312,4 +312,14 @@
 "性能" = "Performance";
 "语言与外观" = "Language & Appearance";
 "界面布局" = "Layout";
+"界面缩放" = "Interface Scale";
+"本机位置" = "This Mac & Cloud";
+"外置与挂载磁盘" = "External & Mounted Drives";
+"访问权限" = "Permissions";
+"权限操作" = "Permission Actions";
+"设置别名" = "Set Alias";
+"设置别名…" = "Set Alias…";
+"恢复原名" = "Restore Original Name";
+"已展开" = "Expanded";
+"已收起" = "Collapsed";
 "项目信息" = "Project";

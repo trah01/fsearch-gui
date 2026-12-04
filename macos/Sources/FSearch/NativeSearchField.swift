@@ -5,6 +5,7 @@ import AppKit
 /// Search and clear icons live outside this view so they cannot overlap its editor.
 struct NativeSearchField: NSViewRepresentable {
     @ObservedObject private var language = LanguageSettings.shared
+    @ObservedObject private var appearance = AppearanceSettings.shared
     @Binding var text: String
     let focus: Int
     let compositionChanged: (Bool) -> Void
@@ -38,11 +39,15 @@ struct NativeSearchField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
         field.setAccessibilityLabel(L("搜索"))
+        let fontSize = AppAppearance.searchFontSize
+        if field.font?.pointSize != fontSize {
+            field.font = .systemFont(ofSize: fontSize, weight: .regular)
+        }
         let composing = (field.currentEditor() as? NSTextView)?.hasMarkedText() == true
         if !composing && field.stringValue != text { field.stringValue = text }
         field.placeholderString = L("搜索文件或文件夹…")
         field.placeholderAttributedString = NSAttributedString(string: L("搜索文件或文件夹…"),
-            attributes: [.foregroundColor: AppAppearance.nativeMuted, .font: NSFont.systemFont(ofSize: AppAppearance.searchFontSize)])
+            attributes: [.foregroundColor: AppAppearance.nativeMuted, .font: NSFont.systemFont(ofSize: fontSize)])
         field.toolTip = L("空格：同时匹配；!：排除；'：精确匹配；* / ?：通配符；ext:pdf：后缀；size:>1GB：大小；mtime:<7d：最近修改")
         if context.coordinator.lastFocus != focus {
             context.coordinator.lastFocus = focus

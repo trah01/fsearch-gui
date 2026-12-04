@@ -37,7 +37,7 @@ struct AppSettingsView: View {
             Rectangle().fill(AppAppearance.separator).frame(width: 1)
             detail
         }
-        .frame(width: 680, height: 500)
+        .frame(width: AppAppearance.scaled(740), height: AppAppearance.scaled(580))
         .background(AppAppearance.background)
         .foregroundStyle(AppAppearance.text)
         .tint(AppAppearance.accent)
@@ -55,7 +55,7 @@ struct AppSettingsView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 14)
-        .frame(width: 176)
+        .frame(width: AppAppearance.scaled(176))
         .frame(maxHeight: .infinity)
         .background(AppAppearance.settingsSidebar)
     }
@@ -73,31 +73,33 @@ struct AppSettingsView: View {
 }
 
 private struct SettingsNavItem: View {
+    @ObservedObject private var appearance = AppearanceSettings.shared
     let tab: SettingsSectionTab
     let selected: Bool
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
+        let badgeSize = AppAppearance.scaled(22)
         Button(action: action) {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(selected ? AppAppearance.accent : AppAppearance.iconBadgeMuted)
-                    .frame(width: 22, height: 22)
+                    .frame(width: badgeSize, height: badgeSize)
                     .overlay {
                         Image(systemName: tab.symbol)
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: AppAppearance.scaled(11.5), weight: .medium))
                             .foregroundStyle(selected ? AppAppearance.onAccent : AppAppearance.muted)
                     }
                     .accessibilityHidden(true)
                 Text(tab.title)
-                    .font(.system(size: 13, weight: selected ? .medium : .regular))
+                    .font(.system(size: AppAppearance.bodyFontSize, weight: selected ? .medium : .regular))
                     .foregroundStyle(AppAppearance.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .frame(height: 34)
+            .frame(height: AppAppearance.scaled(32))
             .background(
                 selected ? AppAppearance.sidebarSelection : hovered ? AppAppearance.separator.opacity(0.6) : .clear,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -111,13 +113,15 @@ private struct SettingsNavItem: View {
 }
 
 struct SettingsPane<Content: View>: View {
+    @ObservedObject private var appearance = AppearanceSettings.shared
     @ViewBuilder var content: Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) { content }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 18)
+            VStack(alignment: .leading, spacing: AppAppearance.scaled(20)) { content }
+                .padding(.horizontal, 24)
+                .padding(.top, 18)
+                .padding(.bottom, 26)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -126,6 +130,7 @@ struct SettingsPane<Content: View>: View {
 }
 
 struct SettingsSection<Content: View>: View {
+    @ObservedObject private var appearance = AppearanceSettings.shared
     let title: String?
     let footer: String?
     let warningFooter: Bool
@@ -139,10 +144,10 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: AppAppearance.sectionFontSize, weight: .semibold))
                     .foregroundStyle(AppAppearance.muted)
                     .padding(.leading, 4)
             }
@@ -160,10 +165,10 @@ struct SettingsGroupCard<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppAppearance.settingsGroup, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(AppAppearance.settingsGroup, in: RoundedRectangle(cornerRadius: AppAppearance.cardCorner, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: AppAppearance.cardCorner, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: AppAppearance.cardCorner, style: .continuous)
                     .strokeBorder(AppAppearance.border.opacity(0.75), lineWidth: 0.8)
                     .allowsHitTesting(false)
             )
@@ -171,6 +176,7 @@ struct SettingsGroupCard<Content: View>: View {
 }
 
 struct SettingsRow<Content: View>: View {
+    @ObservedObject private var appearance = AppearanceSettings.shared
     let title: String
     let subtitle: String?
     @ViewBuilder var content: Content
@@ -185,11 +191,11 @@ struct SettingsRow<Content: View>: View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13))
+                    .font(.system(size: AppAppearance.bodyFontSize))
                     .foregroundStyle(AppAppearance.text)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: AppAppearance.captionFontSize))
                         .foregroundStyle(AppAppearance.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -198,8 +204,8 @@ struct SettingsRow<Content: View>: View {
             content
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 42)
+        .padding(.vertical, AppAppearance.scaled(9))
+        .frame(minHeight: AppAppearance.scaled(40))
     }
 }
 
@@ -211,6 +217,7 @@ struct SettingsDivider: View {
 }
 
 struct SettingsNote: View {
+    @ObservedObject private var appearance = AppearanceSettings.shared
     let text: String
     var warning = false
 
@@ -221,7 +228,7 @@ struct SettingsNote: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11.5))
+            .font(.system(size: AppAppearance.captionFontSize))
             .foregroundStyle(warning ? AppAppearance.warning : AppAppearance.muted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 4)

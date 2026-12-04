@@ -109,6 +109,7 @@ final class GeneralSettings: ObservableObject {
 struct GeneralSettingsView: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject private var settings = GeneralSettings.shared
+    @ObservedObject private var appearance = AppearanceSettings.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -132,7 +133,7 @@ struct GeneralSettingsView: View {
                     SettingsDivider()
                     HStack(spacing: 12) {
                         Text(L("请在系统设置中允许 FSearch 登录时启动。"))
-                            .font(.system(size: 12))
+                            .font(.system(size: AppAppearance.controlFontSize))
                             .foregroundStyle(AppAppearance.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
@@ -155,7 +156,7 @@ struct GeneralSettingsView: View {
             }
             if let error = settings.error {
                 Text(error)
-                    .font(.system(size: 12))
+                    .font(.system(size: AppAppearance.controlFontSize))
                     .foregroundStyle(AppAppearance.destructive)
                     .padding(.horizontal, 4)
             }

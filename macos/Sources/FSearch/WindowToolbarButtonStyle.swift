@@ -12,10 +12,11 @@ struct WindowToolbarButtonStyle: ButtonStyle {
     @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         if compact {
+            let size = AppAppearance.scaled(28)
             configuration.label
-                .font(.system(size: 14, weight: .regular))
+                .font(.system(size: AppAppearance.scaled(14), weight: .regular))
                 .foregroundStyle(selected ? AppAppearance.onAccent : active ? AppAppearance.text.opacity(0.85) : AppAppearance.muted)
-                .frame(width: 28, height: 28)
+                .frame(width: size, height: size)
                 .background(selected ? AppAppearance.selection : Color.primary.opacity(configuration.isPressed ? 0.14 : hovered ? 0.08 : 0),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)

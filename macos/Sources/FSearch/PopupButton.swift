@@ -128,14 +128,14 @@ struct PopupButton<Label: View>: View {
             if floatingRadius != nil {
                 HStack(spacing: 6) {
                     label()
-                    if chevron { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(AppAppearance.muted) }
+                    if chevron { Image(systemName: "chevron.down").font(.system(size: AppAppearance.scaled(9), weight: .semibold)).foregroundStyle(AppAppearance.muted) }
                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
             } else {
                 HStack(spacing: 5) {
                     label()
                     if chevron {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: AppAppearance.scaled(8.5), weight: .semibold))
                             .foregroundStyle(isChipHighlighted ? AppAppearance.onAccent.opacity(0.85) : AppAppearance.muted)
                     }
                 }.fixedSize().contentShape(Rectangle())

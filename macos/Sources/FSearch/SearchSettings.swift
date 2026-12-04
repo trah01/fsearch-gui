@@ -99,6 +99,7 @@ final class SearchSettings: ObservableObject {
 struct SearchSettingsView: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject private var settings = SearchSettings.shared
+    @ObservedObject private var appearance = AppearanceSettings.shared
 
     var body: some View {
         SettingsPane {
@@ -109,7 +110,7 @@ struct SearchSettingsView: View {
                 SettingsRow(L("默认搜索位置")) {
                     HStack(spacing: 8) {
                         Text(settings.defaultScope.isEmpty ? L("这台 Mac") : (settings.defaultScope as NSString).lastPathComponent)
-                            .font(.system(size: 12.5))
+                            .font(.system(size: AppAppearance.controlFontSize))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .foregroundStyle(AppAppearance.muted)

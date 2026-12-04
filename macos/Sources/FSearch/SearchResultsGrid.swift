@@ -82,14 +82,14 @@ private struct FileGridItem: View {
             Group {
                 if let icon { Image(nsImage: icon).resizable().scaledToFit() }
                 else { Image(systemName: hit.isDirectory ? "folder" : "doc").resizable().scaledToFit().foregroundStyle(.secondary) }
-            }.frame(width: 58, height: 58).padding(.top, 12)
-            Text(hit.name).font(.system(size: 12, weight: .medium)).lineLimit(2).truncationMode(.middle)
-                .multilineTextAlignment(.center).frame(height: 32)
+            }.frame(width: AppAppearance.scaled(56), height: AppAppearance.scaled(56)).padding(.top, 12)
+            Text(hit.name).font(.system(size: AppAppearance.controlFontSize, weight: .medium)).lineLimit(2).truncationMode(.middle)
+                .multilineTextAlignment(.center).frame(height: AppAppearance.scaled(32))
                 .foregroundStyle(selected ? AppAppearance.onResultSelection : AppAppearance.text)
-            Text(hit.sizeText).font(.system(size: 10))
+            Text(hit.sizeText).font(.system(size: AppAppearance.captionFontSize))
                 .foregroundStyle(selected ? AppAppearance.onResultSelection.opacity(0.85) : AppAppearance.muted)
         }
-        .padding(10).frame(maxWidth: .infinity).frame(height: 146)
+        .padding(10).frame(maxWidth: .infinity).frame(height: AppAppearance.scaled(144))
         .background(selected ? AppAppearance.resultSelection : AppAppearance.panel, in: RoundedRectangle(cornerRadius: AppAppearance.corner))
         .overlay(RoundedRectangle(cornerRadius: AppAppearance.corner).strokeBorder(selected ? AppAppearance.accent.opacity(0.4) : AppAppearance.separator))
         .shadow(color: AppAppearance.shadow.opacity(0.5), radius: 8, x: 0, y: 3)

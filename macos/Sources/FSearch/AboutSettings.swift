@@ -4,6 +4,7 @@ import SwiftUI
 struct AboutSettingsView: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject private var updater = AppUpdater.shared
+    @ObservedObject private var appearance = AppearanceSettings.shared
 
     var body: some View {
         SettingsPane {
@@ -12,15 +13,15 @@ struct AboutSettingsView: View {
                     if let icon = NSApp.applicationIconImage {
                         Image(nsImage: icon)
                             .resizable()
-                            .frame(width: 48, height: 48)
+                            .frame(width: AppAppearance.scaled(46), height: AppAppearance.scaled(46))
                             .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("FSearch")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: AppAppearance.titleFontSize, weight: .semibold))
                             .foregroundStyle(AppAppearance.text)
                         Text(L("版本 \(String(describing: AppInformation.version))"))
-                            .font(.system(size: 12))
+                            .font(.system(size: AppAppearance.controlFontSize))
                             .foregroundStyle(AppAppearance.muted)
                     }
                     Spacer(minLength: 12)
@@ -37,7 +38,7 @@ struct AboutSettingsView: View {
                     SettingsDivider()
                     HStack(spacing: 12) {
                         Text(status)
-                            .font(.system(size: 12))
+                            .font(.system(size: AppAppearance.controlFontSize))
                             .foregroundStyle(AppAppearance.muted)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
@@ -51,9 +52,9 @@ struct AboutSettingsView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text(L("软件更新"))
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: AppAppearance.sectionFontSize, weight: .semibold))
                     .foregroundStyle(AppAppearance.muted)
                     .padding(.leading, 4)
                 SettingsGroupCard {
@@ -80,7 +81,7 @@ struct AboutSettingsView: View {
                         SettingsNote(L("此构建暂不支持自动更新，可前往 GitHub 下载新版本。"))
                         Spacer(minLength: 8)
                         Link(L("下载更新"), destination: AppInformation.releasesURL)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: AppAppearance.captionFontSize))
                     }
                 }
             }
@@ -99,7 +100,7 @@ struct AboutSettingsView: View {
                 SettingsDivider()
                 SettingsRow(L("开源许可")) {
                     Text("MIT")
-                        .font(.system(size: 12.5))
+                        .font(.system(size: AppAppearance.controlFontSize))
                         .foregroundStyle(AppAppearance.muted)
                 }
             }
@@ -109,8 +110,8 @@ struct AboutSettingsView: View {
     private func externalLink(_ title: String, destination: URL) -> some View {
         Link(destination: destination) {
             HStack(spacing: 4) {
-                Text(title).font(.system(size: 12.5))
-                Image(systemName: "arrow.up.forward").font(.system(size: 10, weight: .semibold))
+                Text(title).font(.system(size: AppAppearance.controlFontSize))
+                Image(systemName: "arrow.up.forward").font(.system(size: AppAppearance.scaled(10), weight: .semibold))
             }
         }
     }
