@@ -10,21 +10,21 @@ The interface is available in English and Simplified Chinese, with automatic sys
 
 ### Light mode
 
-![FSearch-gui in light mode: categories and locations on the left, results in the middle, and file details on the right](docs/screenshots/main-window-light.png)
+![FSearch-gui in light mode: collapsible sidebar, custom drive aliases, match highlighting, and file details](docs/screenshots/main-window-light.png)
 
 ### Dark mode
 
-![FSearch-gui in dark mode: search, advanced filters, and file details](docs/screenshots/main-window-dark.png)
+![FSearch-gui in dark mode: match highlighting, refined filter bar, and file details](docs/screenshots/main-window-dark.png)
 
 ## Features
 
-- **Instant search**: Search as you type, with fuzzy matching and typo tolerance. Leave the search field empty to browse indexed files.
-- **Categories and locations**: Browse documents, images, videos, audio, applications, and folders in the sidebar. Search this Mac, a specific folder, or indexed mounted drives.
+- **Instant search**: Search as you type, with fuzzy matching, typo tolerance, and live filename match highlighting. Leave the search field empty to browse indexed files.
+- **Categories and locations**: Browse documents, images, videos, audio, applications, and folders in the sidebar, with collapsible Locations and Quick Filters sections. Search this Mac, iCloud Drive, a specific folder, or indexed mounted drives, and right-click external or mounted drives to set custom aliases.
 - **Advanced filters**: Use the button at the end of the search field to combine filename matching, file type, custom extensions, size ranges, modification time, and search location. Changes take effect when you click Apply.
 - **Result browsing**: Switch between list and grid views. Sort by relevance, name, kind, size, or modification time, with an optional folders-first setting. The sort order is remembered and can also be set as the default in Settings. Filtering and sorting apply to all matching results.
-- **File actions**: Double-click to open a file or press Space for Quick Look. Copy selected files for pasting into other apps, or drag them directly into another app. The details panel also provides file information, path copying, Reveal in Finder, and opening the containing folder in Terminal.
-- **Drive indexing**: Track file changes on internal storage automatically (pause it in Settings). External and network drives keep their own indexes, authorized and updated individually, and folders you do not want to search can be excluded.
-- **Appearance and shortcuts**: Follow the system appearance or choose light or dark mode, select an accent color, adjust row spacing, set a global search shortcut, and launch at login.
+- **File actions**: Double-click to open a file or press Space for Quick Look. Copy selected files for pasting into other apps, or drag them directly into another app. The details panel and bottom status bar also provide file information, path copying, one-click Reveal in Finder, and opening the containing folder in Terminal.
+- **Drive indexing**: Track file changes on internal storage automatically (pause it in Settings) and toggle iCloud Drive indexing independently. External, network, and custom mounted drives keep their own indexes with per-drive authorization, refresh, and custom aliases, and unwanted folders can be excluded.
+- **Appearance and shortcuts**: Follow the system appearance or choose light or dark mode, select an accent color, adjust interface scale (90% / 100% / 110% / 120%) and row spacing, set a global search shortcut, and launch at login.
 - **English and Chinese**: Detect the system language automatically or select English or Simplified Chinese in Settings → Appearance → Language.
 - **In-app updates**: Check for new versions in About, with automatic checks and background downloads. Install and restart to use the new version.
 
@@ -98,8 +98,8 @@ A global shortcut for bringing up the search window can be selected in Settings 
 | --- | --- |
 | General (通用) | Global search shortcut, launch at login, and whether closing the window keeps the app running or quits it |
 | Search (搜索) | Default location and sort order, folders first, remembering filters, and result loading mode |
-| Index (索引) | Drive permissions and index status, updating indexes, automatic updates for internal storage, and excluded folders |
-| Appearance (外观) | Automatic language detection or English/Chinese selection; system, light, or dark appearance; accent color; row spacing; and sidebar visibility |
+| Index (索引) | Internal storage and iCloud Drive toggles, external/mounted drive permissions, index updates and custom aliases, excluded folders, and Full Disk Access controls |
+| Appearance (外观) | Automatic language detection or English/Chinese selection; system, light, or dark appearance; accent color; interface scale (90%–120%); row spacing; and sidebar visibility |
 | About (关于) | Current version, update checks, automatic checks and downloads, and links to this project and upstream |
 
 By default, FSearch-gui displays the first 3,000 results and loads more as you scroll. Loading all results at once can use more than **1 GB of memory** and is not recommended.
