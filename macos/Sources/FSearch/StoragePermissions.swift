@@ -72,6 +72,9 @@ final class StoragePermissions: ObservableObject {
     private var refreshing = false
     var indexing: Bool { internalBuilding || volumes.contains { $0.building } }
     var needsPolling: Bool { indexing || (fullAccess != nil && internalUpdated == nil) }
+    var iCloudAvailable: Bool { FileManager.default.fileExists(atPath: SearchModel.cloudPath) }
+    var iCloudEnabled: Bool { iCloudAvailable && !excludedFolders.contains(SearchModel.cloudPath) }
+    var visibleExcludedFolders: [String] { excludedFolders.filter { $0 != SearchModel.cloudPath } }
 
     init(client: SearchClient = SearchClient()) {
         self.client = client
@@ -282,6 +285,25 @@ final class StoragePermissions: ObservableObject {
     func showApplication() { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
 
     func setAutomatic(_ enabled: Bool) { updateSettings(automatic: enabled, excluded: excludedFolders) }
+
+    func setICloudEnabled(_ enabled: Bool) {
+        let path = SearchModel.cloudPath
+        guard !busy, supportsSettings, !pendingVolumes.contains(path) else { return }
+        let nextExcluded = enabled
+            ? excludedFolders.filter { $0 != path }
+            : Array(Set(excludedFolders + [path])).sorted()
+        guard nextExcluded != excludedFolders else { return }
+        pendingVolumes.insert(path)
+        set(\.error, to: nil)
+        Task {
+            defer { pendingVolumes.remove(path) }
+            do {
+                _ = try await checked(["op": "index-settings", "settings": ["automatic": automatic, "excluded": nextExcluded]])
+                await readStatus()
+                NotificationCenter.default.post(name: .searchEngineReloaded, object: nil)
+            } catch { set(\.error, to: error.localizedDescription) }
+        }
+    }
 
     func addExcludedFolders() {
         let panel = NSOpenPanel()

@@ -26,7 +26,7 @@ struct SearchSidebar: View {
                 }
                 section(L("位置"))
                 row(L("这台 Mac"), symbol: "desktopcomputer", selected: model.scope.isEmpty) { model.scope = "" }
-                if FileManager.default.fileExists(atPath: SearchModel.cloudPath) {
+                if permissions.iCloudEnabled {
                     row(L("iCloud 云盘"), symbol: "icloud", selected: model.scope == SearchModel.cloudPath) {
                         model.scope = SearchModel.cloudPath
                     }
@@ -68,6 +68,9 @@ struct SearchSidebar: View {
         .padding(.vertical, 8)
         .task {
             await permissions.refresh(verifyAccess: false, interactive: false)
+        }
+        .onChange(of: permissions.iCloudEnabled) { enabled in
+            if !enabled && model.scope == SearchModel.cloudPath { model.scope = "" }
         }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
             Task { await permissions.refresh(verifyAccess: false, interactive: false) }

@@ -65,6 +65,24 @@ struct StorageSettingsView: View {
                     isOn: Binding(get: { permissions.automatic }, set: permissions.setAutomatic),
                     onRefresh: { Task { await permissions.rebuild(nil) } }
                 )
+                if permissions.iCloudAvailable {
+                    SettingsDivider(leading: 58)
+                    let iCloudPending = permissions.pendingVolumes.contains(SearchModel.cloudPath)
+                    diskRow(
+                        title: L("iCloud 云盘"),
+                        subtitle: nil,
+                        detail: iCloudSummary,
+                        error: nil,
+                        help: SearchModel.cloudPath,
+                        symbol: "icloud",
+                        active: permissions.iCloudEnabled,
+                        loading: (permissions.iCloudEnabled && permissions.internalBuilding) || iCloudPending,
+                        refreshDisabled: permissions.busy || !permissions.iCloudEnabled || permissions.internalBuilding || iCloudPending,
+                        toggleDisabled: permissions.busy || !permissions.supportsSettings || iCloudPending,
+                        isOn: Binding(get: { permissions.iCloudEnabled }, set: permissions.setICloudEnabled),
+                        onRefresh: { Task { await permissions.rebuild(nil) } }
+                    )
+                }
                 ForEach(permissions.volumes) { volume in
                     SettingsDivider(leading: 58)
                     let pending = permissions.pendingVolumes.contains(volume.path)
@@ -117,6 +135,14 @@ struct StorageSettingsView: View {
             parts.append(updated.formatted(date: .numeric, time: .shortened))
         }
         return parts.joined(separator: " · ")
+    }
+
+    private var iCloudSummary: String {
+        if permissions.pendingVolumes.contains(SearchModel.cloudPath) { return L("正在更新…") }
+        if !permissions.iCloudEnabled { return L("已关闭") }
+        if permissions.internalBuilding { return L("正在更新…") }
+        if permissions.fullAccess == false { return L("未允许") }
+        return permissions.automatic ? L("实时更新") : L("已暂停自动更新")
     }
 
     private func diskRow(
@@ -202,7 +228,7 @@ struct StorageSettingsView: View {
                     .disabled(permissions.busy || !permissions.supportsSettings)
             }
             SettingsGroupCard {
-                if permissions.excludedFolders.isEmpty {
+                if permissions.visibleExcludedFolders.isEmpty {
                     Text(L("未排除任何文件夹"))
                         .font(.system(size: 12))
                         .foregroundStyle(AppAppearance.muted)
@@ -210,7 +236,7 @@ struct StorageSettingsView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
                 } else {
-                    ForEach(Array(permissions.excludedFolders.enumerated()), id: \.element) { index, path in
+                    ForEach(Array(permissions.visibleExcludedFolders.enumerated()), id: \.element) { index, path in
                         if index > 0 { SettingsDivider(leading: 38) }
                         Button { selectedExclusion = path } label: {
                             HStack(spacing: 8) {
