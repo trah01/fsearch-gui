@@ -30,7 +30,7 @@ struct FileInspector: View {
                     VStack(alignment: .leading, spacing: compact ? 14 : 20) {
                         summary(hit, compact: compact)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(L("信息")).font(.system(size: 13, weight: .semibold)).padding(.bottom, 8)
+                            Text(L("信息")).font(.system(size: 12, weight: .semibold)).foregroundStyle(AppAppearance.muted).padding(.bottom, 6)
                             infoRow(L("种类"), details.kind)
                             infoRow(L("大小"), details.size ?? hit.sizeText)
                             infoRow(L("位置"), (hit.path as NSString).deletingLastPathComponent)
@@ -41,20 +41,21 @@ struct FileInspector: View {
                                 infoRow(L("标签"), details.tags.joined(separator: Localization.languageCode == "en" ? ", " : "、"))
                             }
                         }
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(L("路径")).font(.system(size: 14, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L("路径")).font(.system(size: 12, weight: .semibold)).foregroundStyle(AppAppearance.muted)
                             HStack(spacing: 8) {
-                                Image(systemName: hit.isDirectory ? "folder" : "doc").foregroundStyle(.secondary)
+                                Image(systemName: hit.isDirectory ? "folder" : "doc").foregroundStyle(AppAppearance.muted)
                                 Text(hit.path).font(.system(size: 11)).lineLimit(3).truncationMode(.middle)
                                     .textSelection(.enabled).help(hit.path)
                                 Spacer(minLength: 0)
                                 Button { copy(hit) } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
-                                    .buttonStyle(.plain).accessibilityLabel(copied ? L("已复制路径") : L("复制路径"))
+                                    .buttonStyle(.plain).foregroundStyle(AppAppearance.muted)
+                                    .accessibilityLabel(copied ? L("已复制路径") : L("复制路径"))
                             }
-                            .padding(10).floatingSurface(radius: 12)
+                            .padding(10).floatingSurface(radius: AppAppearance.cardCorner)
                         }
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(L("更多操作")).font(.system(size: 14, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L("更多操作")).font(.system(size: 12, weight: .semibold)).foregroundStyle(AppAppearance.muted)
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                                 openWithAction(hit)
                                 action(L("在访达中显示"), symbol: "folder") { model.reveal(hit) }
@@ -93,21 +94,21 @@ struct FileInspector: View {
                 else { Image(systemName: hit.isDirectory ? "folder.fill" : "doc.fill").resizable().scaledToFit().foregroundStyle(.secondary) }
             }
             .frame(width: compact ? 88 : 124, height: compact ? 88 : 124).padding(.top, 4).padding(.bottom, 2)
-            .shadow(color: AppAppearance.shadow, radius: 12, x: 0, y: 6)
-            Text(hit.name).font(.system(size: 17, weight: .semibold)).lineLimit(2).truncationMode(.middle)
+            .shadow(color: AppAppearance.shadow.opacity(0.4), radius: 5, x: 0, y: 2)
+            Text(hit.name).font(.system(size: 16, weight: .semibold)).lineLimit(2).truncationMode(.middle)
                 .multilineTextAlignment(.center).textSelection(.enabled)
             Text("\(details.kind) · \(details.size ?? hit.sizeText)")
                 .font(.system(size: 12)).foregroundStyle(AppAppearance.muted).multilineTextAlignment(.center)
             HStack(spacing: 8) {
                 Button { model.open(hit) } label: {
-                    Label(L("打开"), systemImage: "arrow.up.forward.square").font(.system(size: 14, weight: .medium))
-                        .frame(maxWidth: .infinity).frame(height: 20)
-                }.buttonStyle(FloatingButtonStyle(radius: 18, prominent: true))
+                    Label(L("打开"), systemImage: "arrow.up.forward.square").font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity).frame(height: 18)
+                }.buttonStyle(FloatingButtonStyle(radius: AppAppearance.controlCorner, prominent: true))
                 Button { copyFile(hit) } label: {
-                    Text(copiedFile ? L("已复制") : L("复制")).font(.system(size: 14, weight: .medium))
-                        .frame(maxWidth: .infinity).frame(height: 20)
+                    Text(copiedFile ? L("已复制") : L("复制")).font(.system(size: 13, weight: .medium))
+                        .frame(maxWidth: .infinity).frame(height: 18)
                 }
-                .buttonStyle(FloatingButtonStyle(radius: 18))
+                .buttonStyle(FloatingButtonStyle(radius: AppAppearance.controlCorner, elevated: true))
                 .help(L("复制文件，可粘贴到访达或其他支持文件的软件"))
                 .accessibilityLabel(copiedFile ? L("已复制文件") : L("复制文件"))
                 PopupButton(actions: [
@@ -121,13 +122,17 @@ struct FileInspector: View {
                     .separator,
                     PopupAction(L("移到废纸篓")) { model.trash(hit) },
                     PopupAction(L("立即删除…"), alternate: true, modifierMask: [.option]) { model.deletePermanently(hit) }
-                ], chevron: false) {
-                    Image(systemName: "ellipsis").frame(width: 18, height: 18)
-                        .padding(10).floatingSurface(radius: 19)
+                ], chevron: false, floatingRadius: AppAppearance.controlCorner, floatingElevated: true) {
+                    Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 14, height: 18)
                 }.fixedSize().accessibilityLabel(L("文件操作"))
             }.padding(.top, 4)
-        }.padding(compact ? 10 : 14).frame(maxWidth: .infinity)
-            .background(AppAppearance.secondary.opacity(0.65), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }.padding(compact ? 12 : 14).frame(maxWidth: .infinity)
+            .background(AppAppearance.settingsGroup, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(AppAppearance.border.opacity(0.75), lineWidth: 0.8)
+                    .allowsHitTesting(false)
+            )
     }
 
     private func infoRow(_ title: String, _ value: String) -> some View {
@@ -146,12 +151,12 @@ struct FileInspector: View {
             Label(title, systemImage: symbol).font(.system(size: 12)).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 16)
-        }.buttonStyle(FloatingButtonStyle(radius: 11, destructive: destructive)).help(title)
+        }.buttonStyle(FloatingButtonStyle(radius: AppAppearance.controlCorner, destructive: destructive)).help(title)
     }
 
     private func openWithAction(_ hit: SearchHit) -> some View {
         PopupButton(menuBuilder: { FileActions.makeOpenWithMenu(for: hit, model: model) },
-                    chevron: true, floatingRadius: 11) {
+                    chevron: true, floatingRadius: AppAppearance.controlCorner) {
             Label(L("打开方式"), systemImage: "arrow.up.forward.app").font(.system(size: 12)).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 16)

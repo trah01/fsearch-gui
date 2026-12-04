@@ -179,10 +179,10 @@ struct SearchView: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    filterChoices.padding(.vertical, 4)
+                    filterChoices.padding(.vertical, 2)
                 }
                 .onChange(of: model.category) { category in
                     extensionsFocused = category == .custom
@@ -193,8 +193,8 @@ struct SearchView: View {
             directoriesFirstButton.fixedSize()
             sortButton.fixedSize()
         }
-        .frame(height: 44)
-        .padding(.horizontal, 12).padding(.vertical, 6)
+        .frame(height: 38)
+        .padding(.horizontal, 12)
     }
 
     private var sortButton: some View {
@@ -225,7 +225,7 @@ struct SearchView: View {
     }
 
     private var filterChoices: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             scopeButton
             PopupButton(actions: TimeFilter.allCases.map { filter in
                 PopupAction(filter.rawValue.localized, selected: !model.advancedFilters.hasTime && model.timeFilter == filter) { model.timeFilter = filter }
@@ -238,15 +238,15 @@ struct SearchView: View {
             PopupButton(actions: FileCategory.allCases.map { category in
                 PopupAction(category.rawValue.localized, selected: model.category == category) { model.category = category }
             }) { Text(model.category == .all ? L("所有类型") : model.category.rawValue.localized) }
-            .filterChip(active: true, emphasized: true)
+            .filterChip(active: model.category != .all)
             if model.category == .custom {
                 TextField("pdf, docx, xlsx", text: $model.extensions)
                     .textFieldStyle(.plain).font(.system(size: 12))
                     .focused($extensionsFocused)
-                    .padding(.horizontal, 12).frame(width: 190, height: 36)
-                    .background(AppAppearance.secondary, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(extensionsFocused ? AppAppearance.accent : AppAppearance.separator, lineWidth: 1)
+                    .padding(.horizontal, 10).frame(width: 180, height: AppAppearance.controlHeight)
+                    .background(AppAppearance.settingsGroup, in: RoundedRectangle(cornerRadius: AppAppearance.controlCorner, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: AppAppearance.controlCorner, style: .continuous)
+                        .strokeBorder(extensionsFocused ? AppAppearance.accent : AppAppearance.border.opacity(0.8), lineWidth: 0.8)
                         .allowsHitTesting(false))
                     .accessibilityLabel(L("文件后缀，多个用逗号分隔"))
                     .onSubmit(model.search)
@@ -292,7 +292,7 @@ struct SearchView: View {
                 Text(L("刷新索引"))
             }
         }
-        .buttonStyle(FilterActionStyle())
+        .buttonStyle(FilterChipButtonStyle())
         .disabled(model.refreshingFolderIndex)
     }
 
@@ -300,24 +300,9 @@ struct SearchView: View {
         Button { model.setDirectoriesFirst(!model.directoriesFirst) } label: {
             Text(L("目录优先"))
         }
-        .buttonStyle(FilterActionStyle(active: model.directoriesFirst))
+        .buttonStyle(FilterChipButtonStyle(active: model.directoriesFirst))
         .accessibilityValue(model.directoriesFirst ? L("开启") : L("关闭"))
         .help(L("将目录排在文件前面"))
-    }
-
-    private struct FilterActionStyle: ButtonStyle {
-        var active = false
-        @Environment(\.isEnabled) private var enabled
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.font(.system(size: 12))
-                .foregroundStyle(active ? AppAppearance.onAccent : enabled ? AppAppearance.text : AppAppearance.muted)
-                .padding(.horizontal, 10).frame(height: 36)
-                .background(active ? AppAppearance.selection : AppAppearance.secondary, in: Capsule())
-                .overlay(Capsule().strokeBorder(AppAppearance.border.opacity(0.75), lineWidth: 1))
-                .contentShape(Capsule())
-                .opacity(configuration.isPressed ? 0.8 : 1)
-        }
     }
 
     private var displayControls: some View {
@@ -374,27 +359,66 @@ struct SearchView: View {
     private var statusBar: some View {
         HStack(spacing: 10) {
             if model.busy || model.sorting || model.preparingSort || model.loadingMore { ProgressView().controlSize(.mini) }
-            if model.preparingSort { Text(L("正在准备排序索引…")) }
-            else if model.sorting { Text(L("正在排序…")) }
+            if model.preparingSort { Text(L("正在准备排序索引…")).fixedSize() }
+            else if model.sorting { Text(L("正在排序…")).fixedSize() }
             if !model.busy {
-                if model.loadingMode == .onDemand && model.hasMore {
-                    Text(L("已加载 \(String(describing: model.hits.count)) 项"))
-                } else { Text(L("共 \(String(describing: model.hits.count)) 项")) }
+                Group {
+                    if model.loadingMode == .onDemand && model.hasMore {
+                        Text(L("已加载 \(String(describing: model.hits.count)) 项"))
+                    } else { Text(L("共 \(String(describing: model.hits.count)) 项")) }
+                }.fixedSize()
             }
-            if model.loadingMore { Text(L("正在加载更多…")) }
-            if model.folderIndexRefreshed { Text(L("索引已刷新")) }
-            if !model.elapsed.isEmpty { Text(model.elapsed).foregroundStyle(.tertiary) }
+            if model.loadingMore { Text(L("正在加载更多…")).fixedSize() }
+            if model.folderIndexRefreshed { Text(L("索引已刷新")).fixedSize() }
+            if !model.elapsed.isEmpty { Text(model.elapsed).foregroundStyle(.tertiary).fixedSize() }
             if let error = model.error, !model.hits.isEmpty {
                 Text(error).lineLimit(1).help(error)
-                Button(L("重试"), action: model.retrySearch)
+                Button(L("重试"), action: model.retrySearch).fixedSize()
             }
-            Spacer(minLength: 0)
-            if model.selectedHit != nil {
-                Button(L("快速查看")) { if let hit = model.selectedHit { preview(hit) } }
+            Spacer(minLength: 8)
+            if let hit = model.selectedHit {
+                StatusBarPathButton(path: hit.path, isDirectory: hit.isDirectory) { model.reveal(hit) }
+                    .layoutPriority(-1)
             }
         }
         .font(.system(size: 11)).foregroundStyle(.secondary).buttonStyle(.borderless)
-        .padding(.horizontal, 18).frame(height: 36)
+        .padding(.horizontal, 14).frame(height: 28)
+    }
+}
+
+private struct StatusBarPathButton: View {
+    let path: String
+    let isDirectory: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    private var abbreviatedPath: String {
+        (path as NSString).abbreviatingWithTildeInPath
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: isDirectory ? "folder" : "doc")
+                    .font(.system(size: 10))
+                Text(abbreviatedPath)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .foregroundStyle(hovered ? AppAppearance.text : AppAppearance.muted)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                hovered ? AppAppearance.controlHover : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(path)
+        .accessibilityLabel(L("在访达中显示"))
+        .accessibilityValue(path)
     }
 }
 

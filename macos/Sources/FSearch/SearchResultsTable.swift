@@ -85,6 +85,7 @@ struct SearchResultsTable: NSViewRepresentable {
         private var scrollToTopRevision = -1
         private var theme: ThemeColor?
         private var languageCode: String?
+        private var highlightSpec = SearchHighlightSpec.empty
         private var changingSelection = false
         private var changingSort = false
         private var scrollObserver: NSObjectProtocol?
@@ -130,11 +131,20 @@ struct SearchResultsTable: NSViewRepresentable {
                 table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<table.numberOfRows))
                 scheduleViewport()
             }
-            if theme != AppearanceSettings.savedTheme {
+            let nextHighlight = SearchHighlightSpec(
+                query: model.query,
+                advancedName: model.advancedFilters.name,
+                advancedMatch: model.advancedFilters.nameMatch
+            )
+            let highlightChanged = highlightSpec != nextHighlight
+            if highlightChanged { highlightSpec = nextHighlight }
+            if theme != AppearanceSettings.savedTheme || highlightChanged {
                 theme = AppearanceSettings.savedTheme
                 table.enumerateAvailableRowViews { row, _ in
                     row.needsDisplay = true
-                    for case let cell as ResultCell in row.subviews { cell.updateAppearance(selected: row.isSelected) }
+                    for case let cell as ResultCell in row.subviews {
+                        cell.updateHighlight(highlightSpec, selected: row.isSelected)
+                    }
                 }
                 table.needsDisplay = true
             }
@@ -207,7 +217,8 @@ struct SearchResultsTable: NSViewRepresentable {
                   let column = ResultColumn(rawValue: identifier.rawValue) else { return nil }
             let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? ResultCell ?? ResultCell(column: column)
             cell.identifier = identifier
-            cell.updateAppearance(selected: tableView.selectedRow == row)
+            let isSelected = tableView.selectedRow == row
+            cell.updateAppearance(selected: isSelected)
             let hit = rows[row]
             cell.moreAction = { [weak self] button in
                 guard let self, let table = self.table, let current = self.model.row(for: hit.path) else { return }
@@ -216,7 +227,7 @@ struct SearchResultsTable: NSViewRepresentable {
             }
             switch column {
             case .name:
-                cell.textField?.stringValue = hit.name
+                cell.setName(hit.name, highlight: highlightSpec, selected: isSelected)
                 cell.subtitle?.stringValue = (hit.path as NSString).deletingLastPathComponent
                 cell.imageView?.image = loader.cached(hit)?.icon ?? (hit.isDirectory ? folderPlaceholder : filePlaceholder)
                 cell.toolTip = hit.path
@@ -422,7 +433,10 @@ private final class ResultCell: NSTableCellView {
     var moreAction: ((NSButton) -> Void)?
     private let column: ResultColumn
     private var resultSelected = false
+    private var rawName = ""
+    private var highlightSpec = SearchHighlightSpec.empty
     private var moreButton: NSButton?
+    private static let nameFont = NSFont.systemFont(ofSize: 15, weight: .regular)
     init(column: ResultColumn) {
         self.column = column
         super.init(frame: .zero)
@@ -431,10 +445,9 @@ private final class ResultCell: NSTableCellView {
         text.maximumNumberOfLines = 1
         text.cell?.usesSingleLineMode = true
         text.lineBreakMode = column == .name || column == .path ? .byTruncatingMiddle : .byTruncatingTail
-        text.font = column == .name ? .systemFont(ofSize: 15, weight: .regular) : .systemFont(ofSize: 12)
+        text.font = column == .name ? Self.nameFont : .systemFont(ofSize: 12)
         text.textColor = column == .name || column == .path ? AppAppearance.nativeText : AppAppearance.nativeMuted
         if column == .size { text.alignment = .right }
-        if column == .kind { text.alignment = .center }
         textField = text
         addSubview(text)
         var leading = leadingAnchor
@@ -490,12 +503,28 @@ private final class ResultCell: NSTableCellView {
             text.centerYAnchor.constraint(equalTo: centerYAnchor, constant: column == .name ? -10 : 0),
         ])
     }
+    func setName(_ name: String, highlight: SearchHighlightSpec, selected: Bool) {
+        rawName = name
+        highlightSpec = highlight
+        resultSelected = selected
+        renderName()
+    }
+
+    func updateHighlight(_ highlight: SearchHighlightSpec, selected: Bool) {
+        highlightSpec = highlight
+        updateAppearance(selected: selected)
+    }
+
     func updateAppearance(selected: Bool) {
         resultSelected = selected
         let foreground = AppAppearance.nativeOnResultSelection
         let secondary = foreground.withAlphaComponent(0.85)
-        textField?.textColor = selected ? (column == .name || column == .path ? foreground : secondary)
-            : (column == .name || column == .path ? AppAppearance.nativeText : AppAppearance.nativeMuted)
+        if column == .name {
+            renderName()
+        } else {
+            textField?.textColor = selected ? (column == .path ? foreground : secondary)
+                : (column == .path ? AppAppearance.nativeText : AppAppearance.nativeMuted)
+        }
         subtitle?.textColor = selected ? secondary : AppAppearance.nativeMuted
         moreButton?.contentTintColor = selected ? foreground : .labelColor
         if let moreButton {
@@ -507,14 +536,19 @@ private final class ResultCell: NSTableCellView {
         }
         needsDisplay = true
     }
-    @objc private func showMore(_ sender: NSButton) { moreAction?(sender) }
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        if column == .kind && !resultSelected {
-            AppAppearance.rowAlternate.setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 15), xRadius: 12, yRadius: 12).fill()
+
+    private func renderName() {
+        guard column == .name else { return }
+        if highlightSpec.isEmpty {
+            textField?.font = Self.nameFont
+            textField?.textColor = resultSelected ? AppAppearance.nativeOnResultSelection : AppAppearance.nativeText
+            textField?.stringValue = rawName
+        } else {
+            textField?.attributedStringValue = highlightSpec.attributedName(rawName, selected: resultSelected, font: Self.nameFont)
         }
     }
+
+    @objc private func showMore(_ sender: NSButton) { moreAction?(sender) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
@@ -532,11 +566,11 @@ private final class FloatingResultRow: NSTableRowView {
     override func drawBackground(in dirtyRect: NSRect) {
         if striped {
             AppAppearance.rowAlternate.setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12).fill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 8, yRadius: 8).fill()
         }
     }
     override func drawSelection(in dirtyRect: NSRect) {
         AppAppearance.nativeAccent.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 14, yRadius: 14).fill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 8, yRadius: 8).fill()
     }
 }

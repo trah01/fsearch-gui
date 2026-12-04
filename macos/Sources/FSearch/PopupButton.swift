@@ -41,11 +41,13 @@ struct PopupButton<Label: View>: View {
     var emphasized = false
     var toolbarControl = false
     var floatingRadius: CGFloat?
+    var floatingElevated = false
     @ViewBuilder let label: () -> Label
     @StateObject private var anchor = PopupAnchor()
 
     init(actions: [PopupAction], chevron: Bool = true, chipActive: Bool? = nil, emphasized: Bool = false,
-         toolbarControl: Bool = false, floatingRadius: CGFloat? = nil, @ViewBuilder label: @escaping () -> Label) {
+         toolbarControl: Bool = false, floatingRadius: CGFloat? = nil, floatingElevated: Bool = false,
+         @ViewBuilder label: @escaping () -> Label) {
         self.actions = actions
         self.menuBuilder = nil
         self.chevron = chevron
@@ -53,11 +55,12 @@ struct PopupButton<Label: View>: View {
         self.emphasized = emphasized
         self.toolbarControl = toolbarControl
         self.floatingRadius = floatingRadius
+        self.floatingElevated = floatingElevated
         self.label = label
     }
 
     init(menuBuilder: @escaping () -> NSMenu, chevron: Bool = true, floatingRadius: CGFloat? = nil,
-         @ViewBuilder label: @escaping () -> Label) {
+         floatingElevated: Bool = false, @ViewBuilder label: @escaping () -> Label) {
         self.actions = []
         self.menuBuilder = menuBuilder
         self.chevron = chevron
@@ -65,7 +68,12 @@ struct PopupButton<Label: View>: View {
         self.emphasized = false
         self.toolbarControl = false
         self.floatingRadius = floatingRadius
+        self.floatingElevated = floatingElevated
         self.label = label
+    }
+
+    private var isChipHighlighted: Bool {
+        emphasized || (chipActive == true)
     }
 
     var body: some View {
@@ -75,18 +83,7 @@ struct PopupButton<Label: View>: View {
                 let menu = buildMenu()
                 menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY + 4), in: view)
             } label: {
-                if let active = chipActive {
-                    content
-                        .font(.system(size: 12))
-                        .foregroundStyle(emphasized || active ? AppAppearance.onAccent : AppAppearance.text)
-                        .padding(.horizontal, 11).frame(height: 36)
-                        .background {
-                            Capsule().fill(emphasized || active ? AppAppearance.selection : AppAppearance.secondary)
-                        }
-                        .overlay(Capsule().strokeBorder(emphasized || active ? AppAppearance.onAccent.opacity(0.25) : AppAppearance.border.opacity(0.75), lineWidth: 1))
-                        .shadow(color: AppAppearance.shadow.opacity(0.5), radius: 6, x: 0, y: 3)
-                        .contentShape(Capsule())
-                } else { content }
+                content
             }
         }
         .background(PopupAnchorView(anchor: anchor))
@@ -94,8 +91,10 @@ struct PopupButton<Label: View>: View {
 
     @ViewBuilder
     private func styledButton<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if let floatingRadius {
-            content().buttonStyle(FloatingButtonStyle(radius: floatingRadius))
+        if chipActive != nil {
+            content().buttonStyle(FilterChipButtonStyle(active: isChipHighlighted))
+        } else if let floatingRadius {
+            content().buttonStyle(FloatingButtonStyle(radius: floatingRadius, elevated: floatingElevated))
         } else {
             content().buttonStyle(WindowToolbarButtonStyle(compact: toolbarControl))
         }
@@ -132,9 +131,13 @@ struct PopupButton<Label: View>: View {
                     if chevron { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(AppAppearance.muted) }
                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
             } else {
-                HStack(spacing: 7) {
+                HStack(spacing: 5) {
                     label()
-                    if chevron { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) }
+                    if chevron {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(isChipHighlighted ? AppAppearance.onAccent.opacity(0.85) : AppAppearance.muted)
+                    }
                 }.fixedSize().contentShape(Rectangle())
             }
         }

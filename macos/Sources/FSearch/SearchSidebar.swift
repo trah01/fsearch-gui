@@ -63,9 +63,11 @@ struct SearchSidebar: View {
                     }
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 4)
+            .padding(.horizontal, 10).padding(.vertical, 4)
         }
         .padding(.vertical, 8)
+        .frame(maxHeight: .infinity)
+        .background(AppAppearance.settingsSidebar.ignoresSafeArea(edges: .top))
         .task {
             await permissions.refresh(verifyAccess: false, interactive: false)
         }
@@ -91,24 +93,43 @@ struct SearchSidebar: View {
     }
 
     private func row(_ title: String, symbol: String, selected: Bool, truncation: Text.TruncationMode = .tail, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(iconColor(symbol))
-                    .frame(width: 20)
-                Text(title).font(.system(size: AppAppearance.sidebarFontSize, weight: selected ? .medium : .regular))
-                    .lineLimit(1).truncationMode(truncation)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10).frame(height: AppAppearance.sidebarRowHeight)
-            .background(selected ? AppAppearance.sidebarSelection : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        SearchSidebarRow(title: title, symbol: symbol, iconColor: iconColor(symbol), selected: selected, truncation: truncation, action: action)
     }
 
     private func iconColor(_ symbol: String) -> Color {
         if symbol == "music.note" { return Color(red: 0.94, green: 0.30, blue: 0.44) }
         return FileCategory.sidebar.contains(where: { $0.symbol == symbol }) ? AppAppearance.accent : AppAppearance.text.opacity(0.75)
+    }
+}
+
+private struct SearchSidebarRow: View {
+    let title: String
+    let symbol: String
+    let iconColor: Color
+    let selected: Bool
+    let truncation: Text.TruncationMode
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).font(.system(size: 14.5)).foregroundStyle(iconColor)
+                    .frame(width: 20)
+                Text(title).font(.system(size: AppAppearance.sidebarFontSize, weight: selected ? .medium : .regular))
+                    .foregroundStyle(AppAppearance.text)
+                    .lineLimit(1).truncationMode(truncation)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).frame(height: AppAppearance.sidebarRowHeight)
+            .background(
+                selected ? AppAppearance.sidebarSelection : hovered ? AppAppearance.separator.opacity(0.6) : Color.clear,
+                in: RoundedRectangle(cornerRadius: AppAppearance.controlCorner, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: AppAppearance.controlCorner, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
