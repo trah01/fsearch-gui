@@ -1,17 +1,20 @@
 import SwiftUI
 import AppKit
 
-private struct SidebarVolume: Identifiable, Equatable {
-    let url: URL
-    let name: String
-    var id: String { url.path }
-}
-
 struct SearchSidebar: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject var model: SearchModel
+    @ObservedObject var permissions: StoragePermissions
     @ObservedObject private var appearance = AppearanceSettings.shared
-    @State private var volumes: [SidebarVolume] = []
+
+    private var enabledVolumes: [StorageVolume] {
+        permissions.volumes
+            .filter(\.enabled)
+            .sorted {
+                let order = $0.name.localizedStandardCompare($1.name)
+                return order == .orderedSame ? $0.path.localizedStandardCompare($1.path) == .orderedAscending : order == .orderedAscending
+            }
+    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -28,11 +31,11 @@ struct SearchSidebar: View {
                         model.scope = SearchModel.cloudPath
                     }
                 }
-                ForEach(volumes) { volume in
-                    row(volume.name, symbol: "externaldrive", selected: model.scope == volume.url.path, truncation: .middle) {
-                        model.scope = volume.url.path
+                ForEach(enabledVolumes) { volume in
+                    row(volume.name, symbol: "externaldrive", selected: model.scope == volume.path, truncation: .middle) {
+                        model.scope = volume.path
                     }
-                    .help(volume.url.path)
+                    .help(volume.path)
                 }
                 row(L("选择文件夹…"), symbol: "folder.badge.plus", selected: false, action: model.chooseFolder)
                 if !model.scope.isEmpty {
@@ -63,9 +66,18 @@ struct SearchSidebar: View {
             .padding(.horizontal, 12).padding(.vertical, 4)
         }
         .padding(.vertical, 8)
-        .onAppear(perform: refreshVolumes)
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in refreshVolumes() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in refreshVolumes() }
+        .task {
+            await permissions.refresh(verifyAccess: false, interactive: false)
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: false, interactive: false) }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: false, interactive: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: false, interactive: false) }
+        }
     }
 
     private func section(_ title: String) -> some View {
@@ -95,30 +107,5 @@ struct SearchSidebar: View {
     private func iconColor(_ symbol: String) -> Color {
         if symbol == "music.note" { return Color(red: 0.94, green: 0.30, blue: 0.44) }
         return FileCategory.sidebar.contains(where: { $0.symbol == symbol }) ? AppAppearance.accent : AppAppearance.text.opacity(0.75)
-    }
-
-    private func refreshVolumes() {
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeNameKey, .volumeIsRootFileSystemKey]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        let next = urls.compactMap { url -> SidebarVolume? in
-            let path = url.standardizedFileURL.path
-            guard path != "/",
-                  path != "/dev", !path.hasPrefix("/dev/"),
-                  path != "/System/Volumes", !path.hasPrefix("/System/Volumes/"),
-                  !path.hasPrefix("/private/var/run/"),
-                  path != "/private/var/vm", !path.hasPrefix("/private/var/vm/"),
-                  !path.hasPrefix("/Volumes/.timemachine"),
-                  !path.hasPrefix("/Library/Developer/CoreSimulator/Volumes/") else { return nil }
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            if values?.volumeIsRootFileSystem == true { return nil }
-            let raw = values?.volumeLocalizedName ?? values?.volumeName ?? ""
-            let name = raw.isEmpty ? url.lastPathComponent : raw
-            return SidebarVolume(url: url, name: name)
-        }
-        .sorted {
-            let order = $0.name.localizedStandardCompare($1.name)
-            return order == .orderedSame ? $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending : order == .orderedAscending
-        }
-        if volumes != next { volumes = next }
     }
 }

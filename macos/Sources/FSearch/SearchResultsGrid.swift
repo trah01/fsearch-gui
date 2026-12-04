@@ -26,11 +26,15 @@ struct SearchResultsGrid: View {
                                 }
                                 .contextMenu {
                                     Button(L("打开")) { model.open(hit) }
+                                    OpenWithContextSubmenu(hit: hit, model: model)
                                     Button(L("快速查看")) { preview(hit) }
+                                    Divider()
                                     Button(L("在访达中显示")) { model.reveal(hit) }
                                     Button(L("复制文件")) { model.copyFile(hit) }
                                     Button(L("复制路径")) { model.copyPath(hit) }
                                     Button(L("在终端中打开")) { model.openTerminal(hit) }
+                                    Divider()
+                                    Button(L("移到废纸篓"), role: .destructive) { model.trash(hit) }
                                 }
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel("\(hit.name)，\(hit.kindText)，\(hit.sizeText)")

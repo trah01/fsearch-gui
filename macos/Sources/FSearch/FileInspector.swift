@@ -56,10 +56,12 @@ struct FileInspector: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(L("更多操作")).font(.system(size: 14, weight: .semibold))
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                                openWithAction(hit)
                                 action(L("在访达中显示"), symbol: "folder") { model.reveal(hit) }
-                                action(copied ? L("已复制路径") : L("复制路径"), symbol: copied ? "checkmark" : "doc.on.doc") { copy(hit) }
                                 action(L("快速查看"), symbol: "eye") { preview(hit) }
+                                action(copied ? L("已复制路径") : L("复制路径"), symbol: copied ? "checkmark" : "doc.on.doc") { copy(hit) }
                                 action(L("在终端中打开"), symbol: "terminal") { model.openTerminal(hit) }
+                                action(L("移到废纸篓"), symbol: "trash", destructive: true) { model.trash(hit) }
                             }
                         }
                         if let error = details.error {
@@ -109,11 +111,16 @@ struct FileInspector: View {
                 .help(L("复制文件，可粘贴到访达或其他支持文件的软件"))
                 .accessibilityLabel(copiedFile ? L("已复制文件") : L("复制文件"))
                 PopupButton(actions: [
+                    .submenu(L("打开方式")) { FileActions.makeOpenWithMenu(for: hit, model: model) },
                     PopupAction(L("快速查看")) { preview(hit) },
+                    .separator,
                     PopupAction(L("在访达中显示")) { model.reveal(hit) },
                     PopupAction(L("复制文件")) { copyFile(hit) },
                     PopupAction(L("复制路径")) { copy(hit) },
-                    PopupAction(L("在终端中打开")) { model.openTerminal(hit) }
+                    PopupAction(L("在终端中打开")) { model.openTerminal(hit) },
+                    .separator,
+                    PopupAction(L("移到废纸篓")) { model.trash(hit) },
+                    PopupAction(L("立即删除…"), alternate: true, modifierMask: [.option]) { model.deletePermanently(hit) }
                 ], chevron: false) {
                     Image(systemName: "ellipsis").frame(width: 18, height: 18)
                         .padding(10).floatingSurface(radius: 19)
@@ -134,12 +141,23 @@ struct FileInspector: View {
         }
     }
 
-    private func action(_ title: String, symbol: String, perform: @escaping () -> Void) -> some View {
+    private func action(_ title: String, symbol: String, destructive: Bool = false, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {
             Label(title, systemImage: symbol).font(.system(size: 12)).lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: 16)
-        }.buttonStyle(FloatingButtonStyle(radius: 11)).help(title)
+        }.buttonStyle(FloatingButtonStyle(radius: 11, destructive: destructive)).help(title)
+    }
+
+    private func openWithAction(_ hit: SearchHit) -> some View {
+        PopupButton(menuBuilder: { FileActions.makeOpenWithMenu(for: hit, model: model) },
+                    chevron: true, floatingRadius: 11) {
+            Label(L("打开方式"), systemImage: "arrow.up.forward.app").font(.system(size: 12)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 16)
+        }
+        .help(L("打开方式"))
+        .accessibilityLabel(L("打开方式"))
     }
 
     private func copy(_ hit: SearchHit) { model.copyPath(hit); copied = true; copiedFile = false }

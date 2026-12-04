@@ -242,7 +242,7 @@ fn run(v: &Value, cx: &Ctx) -> Result<Reply, String> {
         || (op == "search"
             && v.get("q").and_then(Value::as_str).is_some_and(|q| ["grep:", "regex:", "sym:", "content:", "symbol:"].iter().any(|k| q.contains(k))));
     match op {
-        "ping" => Ok(Reply::Value(json!({"ok": true, "desktop_storage": true, "storage_revision": 5, "desktop_search_all": true, "desktop_compact_results": true, "desktop_binary_results": 1, "desktop_paged_results": 2, "desktop_index_status": true, "desktop_folder_index": true}))),
+        "ping" => Ok(Reply::Value(json!({"ok": true, "desktop_storage": true, "storage_revision": 6, "desktop_search_all": true, "desktop_compact_results": true, "desktop_binary_results": 1, "desktop_paged_results": 2, "desktop_index_status": true, "desktop_folder_index": true}))),
         "search-page" => paging::run(v, engine),
         "search-all" => {
             let (q, selectors) = parse_request(v, engine.home())?;
@@ -283,6 +283,12 @@ fn run(v: &Value, cx: &Ctx) -> Result<Reply, String> {
             let path = v.get("path").and_then(Value::as_str).ok_or("请选择磁盘。")?;
             engine.check_volume_access(Path::new(path))?;
             Ok(Reply::Value(json!({"ok": true, "readable": true})))
+        }
+        "volume-enabled" => {
+            let path = v.get("path").and_then(Value::as_str).ok_or("请选择磁盘。")?;
+            let enabled = v.get("enabled").and_then(Value::as_bool).ok_or("缺少开关状态。")?;
+            let building = engine.set_external_volume_enabled(Path::new(path), enabled)?;
+            Ok(Reply::Value(json!({"ok": true, "enabled": enabled, "building": building})))
         }
         "folder-index-status" => {
             let path = v.get("path").and_then(Value::as_str).ok_or("请选择文件夹。")?;

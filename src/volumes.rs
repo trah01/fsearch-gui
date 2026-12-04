@@ -15,12 +15,16 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+fn default_enabled() -> bool { true }
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     id: String,
     path: PathBuf,
     entries: usize,
     indexed_at: u64,
+    #[serde(default = "default_enabled")]
+    enabled: bool,
 }
 
 #[derive(Default)]
@@ -62,11 +66,13 @@ impl VolumeIndexes {
         mounts.into_iter().map(|(path, id)| {
             let record = state.records.iter().find(|r| r.id == id && r.path == path);
             let job = state.jobs.get(&id);
+            let has_index = record.is_some() && state.indexes.contains_key(&id);
             json!({
                 "name": volume_name(&path),
                 "path": path.to_string_lossy(),
                 "readable": state.readable.get(&id),
-                "included": record.is_some() && state.indexes.contains_key(&id),
+                "included": has_index,
+                "enabled": has_index && record.is_some_and(|r| r.enabled),
                 "building": job.is_some_and(|s| s == "building"),
                 "error": job.filter(|s| s.as_str() != "building"),
                 "entries": record.map(|r| r.entries),
@@ -86,6 +92,39 @@ impl VolumeIndexes {
         let id = validate(path)?;
         self.check_access(path)?;
         self.schedule(path, id, false)
+    }
+
+    pub fn set_enabled(&self, path: &Path, enabled: bool) -> Result<bool, String> {
+        let id = validate(path)?;
+        if enabled {
+            let has_index = {
+                let state = self.state.lock().unwrap();
+                state.records.iter().any(|r| r.id == id && r.path == path) && state.indexes.contains_key(&id)
+            };
+            if !has_index {
+                self.check_access(path)?;
+                self.schedule(path, id, false)?;
+                return Ok(true);
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        let mut records = state.records.clone();
+        let mut changed = false;
+        for record in &mut records {
+            if record.id == id && record.path == path && record.enabled != enabled {
+                record.enabled = enabled;
+                changed = true;
+            }
+        }
+        if changed {
+            let encoded = serde_json::to_vec_pretty(&records).map_err(|e| e.to_string())?;
+            let temporary = self.dir.join("registered.json.new");
+            std::fs::write(&temporary, encoded)
+                .and_then(|_| std::fs::rename(&temporary, self.dir.join("registered.json")))
+                .map_err(|e| e.to_string())?;
+            state.records = records;
+        }
+        Ok(false)
     }
 
     pub(crate) fn rebuild_folder(&self, path: &Path) -> Result<(), String> {
@@ -173,7 +212,7 @@ impl VolumeIndexes {
         let file = self.dir.join(format!("{id}.bin"));
         index.save(&file).map_err(|e| e.to_string())?;
         let index = Index::load(&file).ok_or("无法载入新建的索引。")?;
-        let record = Record { id: id.into(), path: path.into(), entries: index.n.saturating_sub(shift as usize), indexed_at: crate::query::now_secs() as u64 };
+        let record = Record { id: id.into(), path: path.into(), entries: index.n.saturating_sub(shift as usize), indexed_at: crate::query::now_secs() as u64, enabled: true };
         let mut state = self.state.lock().unwrap();
         let mut records = state.records.clone();
         records.retain(|r| r.id != id);
@@ -190,7 +229,7 @@ impl VolumeIndexes {
         let mounts = mounted();
         let state = self.state.lock().unwrap();
         mounts.into_iter().filter_map(|(path, id)| {
-            state.records.iter().find(|r| r.id == id && r.path == path)?;
+            state.records.iter().find(|r| r.id == id && r.path == path && r.enabled)?;
             Some((path, state.indexes.get(&id)?.clone()))
         }).collect()
     }
@@ -370,7 +409,7 @@ mod tests {
         assert!(walk::is_external_mount_meta(
             b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file",
             b"apfs",
-            0x04a0_9218,
+            0x04a0_9218 | DONTBROWSE,
         ));
         assert!(walk::is_external_mount_meta(b"/Volumes/AppPorts", b"apfs", 0x04a0_9218));
         assert!(walk::is_external_mount_meta(b"/Volumes/forgejo", b"smbfs", 0x0000_0018));
@@ -379,7 +418,9 @@ mod tests {
         assert!(!walk::is_external_mount_meta(b"/dev", b"devfs", DONTBROWSE));
         assert!(!walk::is_external_mount_meta(b"/System/Volumes/Data/home", b"autofs", DONTBROWSE));
         assert!(!walk::is_external_mount_meta(b"/private/var/run/com.apple.security.cryptexd/mnt/x", b"apfs", DONTBROWSE));
-        assert!(!walk::is_external_mount_meta(b"/Volumes/.timemachine/snap", b"apfs", 0));
+        assert!(!walk::is_external_mount_meta(b"/private/var/folders/xx/yy/T/AppTranslocation/abc", b"nullfs", DONTBROWSE));
+        assert!(!walk::is_external_mount_meta(b"/Volumes/.timemachine/snap", b"apfs", DONTBROWSE));
+        assert!(!walk::is_external_mount_meta(b"/Library/Developer/CoreSimulator/Volumes/iOS_22", b"apfs", DONTBROWSE));
     }
 
     #[test]

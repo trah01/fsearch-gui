@@ -31,6 +31,9 @@ enum AppAppearance {
     static var nativeOnResultSelection: NSColor { nativeOnAccent }
     static var onResultSelection: Color { onAccent }
     static let sidebarSelection = Color(nsColor: native(0xE4E4E6, 0x3A3A3C))
+    static let settingsGroup = Color(nsColor: native(0xF7F7F8, 0x262628))
+    static let iconBadgeMuted = Color(nsColor: native(0xE5E5EA, 0x3A3A3C))
+    static let destructive = Color(nsColor: .systemRed)
 
     static let border = Color(nsColor: native(0xDADCE0, 0x48484A))
     static let shadow = Color(nsColor: native(0x000000, 0x000000, alpha: 0.13))
@@ -65,17 +68,18 @@ extension View {
 struct FloatingButtonStyle: ButtonStyle {
     var radius: CGFloat = 12
     var prominent = false
+    var destructive = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(prominent ? AppAppearance.onAccent : AppAppearance.text)
+            .foregroundStyle(prominent ? AppAppearance.onAccent : destructive ? AppAppearance.destructive : AppAppearance.text)
             .padding(.horizontal, 12).padding(.vertical, 9)
             .background {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .fill(prominent ? AppAppearance.accent : AppAppearance.secondary)
             }
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(prominent ? Color.white.opacity(0.3) : AppAppearance.separator, lineWidth: 1))
+                .strokeBorder(prominent ? Color.white.opacity(0.3) : destructive ? AppAppearance.destructive.opacity(0.28) : AppAppearance.separator, lineWidth: 1))
             .shadow(color: AppAppearance.shadow.opacity(configuration.isPressed ? 0.3 : 0.7), radius: 6, x: 0, y: 3)
             .opacity(configuration.isPressed ? 0.75 : 1)
     }

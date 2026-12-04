@@ -17,7 +17,7 @@ struct FSearchApp: App {
 
     var body: some Scene {
         Window("FSearch", id: "search") {
-            SearchWindowRoot(model: model, delegate: appDelegate)
+            SearchWindowRoot(model: model, permissions: permissions, delegate: appDelegate)
                 .environment(\.locale, language.locale)
         }
         .defaultSize(width: 1440, height: 860)

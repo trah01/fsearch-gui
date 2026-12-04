@@ -76,7 +76,6 @@ const ATTR_CMN_ERROR: u32 = 0x2000_0000;
 const DIR_MNTSTATUS_TRIGGER: u32 = 0x2;
 const SF_FIRMLINK: u32 = 0x0080_0000;
 const MNT_ROOTFS: u32 = 0x0000_4000;
-const MNT_DONTBROWSE: u32 = 0x0010_0000;
 
 pub const KIND_FILE: u8 = 0;
 pub const KIND_DIR: u8 = 1;
@@ -317,13 +316,14 @@ fn descend<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, mut l: Listing, ct
     }
 }
 
-/// User-visible mounted volumes outside the root/system mounts, including
-/// both /Volumes/* and custom mount points (e.g. AppPorts disk images).
+/// External or user-mounted volumes outside root/system mounts, including
+/// /Volumes/* and custom mount points (even when mounted `nobrowse` so Finder
+/// hides them, such as AppPorts disk images).
 pub(crate) fn is_external_mount_meta(mntonname: &[u8], fstype: &[u8], flags: u32) -> bool {
-    if mntonname.is_empty() || mntonname == b"/" || flags & (MNT_ROOTFS | MNT_DONTBROWSE) != 0 {
+    if mntonname.is_empty() || mntonname == b"/" || flags & MNT_ROOTFS != 0 {
         return false;
     }
-    if matches!(fstype, b"devfs" | b"autofs" | b"volfs" | b"fdesc" | b"nullfs") {
+    if matches!(fstype, b"devfs" | b"autofs" | b"volfs" | b"fdesc" | b"nullfs" | b"synthfs") {
         return false;
     }
     !is_system_mount_path(mntonname)
@@ -332,13 +332,17 @@ pub(crate) fn is_external_mount_meta(mntonname: &[u8], fstype: &[u8], flags: u32
 pub(crate) fn is_system_mount_path(path: &[u8]) -> bool {
     path == b"/dev"
         || path.starts_with(b"/dev/")
-        || path == b"/System/Volumes"
-        || path.starts_with(b"/System/Volumes/")
+        || path == b"/System"
+        || path.starts_with(b"/System/")
         || path.starts_with(b"/private/var/run/")
         || path == b"/private/var/vm"
         || path.starts_with(b"/private/var/vm/")
-        || path.starts_with(b"/Volumes/.timemachine")
-        || path.starts_with(b"/Library/Developer/CoreSimulator/Volumes/")
+        || path.starts_with(b"/private/var/db/")
+        || path.starts_with(b"/private/var/folders/")
+        || path.starts_with(b"/Volumes/.")
+        || path.starts_with(b"/Volumes/com.apple.TimeMachine")
+        || path.starts_with(b"/Library/Developer/CoreSimulator/")
+        || path.starts_with(b"/Library/Apple/")
 }
 
 pub fn is_external_mount(stat: &libc::statfs) -> bool {

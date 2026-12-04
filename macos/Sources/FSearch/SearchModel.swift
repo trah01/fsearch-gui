@@ -510,6 +510,83 @@ final class SearchModel: ObservableObject {
     func open(_ hit: SearchHit) {
         if !NSWorkspace.shared.open(URL(fileURLWithPath: hit.path)) { error = L("无法打开文件，请确认文件仍在原位置且有可用的打开方式。") }
     }
+
+    func open(_ hit: SearchHit, with applicationURL: URL) {
+        FileActions.open(hit, with: applicationURL) { [weak self] message in
+            self?.error = message
+        }
+    }
+
+    func openWithOtherApp(_ hit: SearchHit) {
+        FileActions.chooseApplicationAndOpen(hit) { [weak self] message in
+            self?.error = message
+        }
+    }
+
+    func trash(_ hit: SearchHit) {
+        guard FileActions.confirmMoveToTrash(hit) else { return }
+        Task {
+            do {
+                try await FileActions.moveToTrash(hit)
+                error = nil
+                await removeDeletedPath(hit.path, isDirectory: hit.isDirectory)
+            } catch {
+                self.error = L("无法将“\(hit.name)”移到废纸篓：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func deletePermanently(_ hit: SearchHit) {
+        guard FileActions.confirmDeletePermanently(hit) else { return }
+        Task {
+            do {
+                try await FileActions.deletePermanently(hit)
+                error = nil
+                await removeDeletedPath(hit.path, isDirectory: hit.isDirectory)
+            } catch {
+                self.error = L("无法删除“\(hit.name)”：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func removeDeletedPath(_ path: String, isDirectory: Bool) async {
+        refreshCatalog = true
+        await client.releaseCatalog()
+        let previousSelected = selected
+        let previousRow = previousSelected.flatMap { row(for: $0) }
+        let prefix = isDirectory ? (path.hasSuffix("/") ? path : path + "/") : nil
+        let matches: (String) -> Bool = { candidate in
+            candidate == path || (prefix.map { candidate.hasPrefix($0) } ?? false)
+        }
+        if loadingMode == .onDemand {
+            let previousCount = pageRows.count
+            pageRows.removeAll { matches($0.path) }
+            let removed = previousCount - pageRows.count
+            if removed > 0 {
+                pagePositions = Dictionary(uniqueKeysWithValues: pageRows.enumerated().map { ($1.path, $0) })
+                if let total = totalResultCount { totalResultCount = max(pageRows.count, total - removed) }
+                hits = SearchRows(pageRows)
+                positions = ResultRowLookup(base: pagePositions)
+                dataRevision += 1
+            }
+        } else if let resultsStore {
+            preparationTask?.cancel()
+            preparationRevision += 1
+            preparingSort = false
+            sortingPrepared = false
+            let current = generation
+            if let snapshot = await resultsStore.removePath(path, isDirectory: isDirectory, generation: current) {
+                publish(snapshot)
+            }
+        }
+        if let previousSelected, matches(previousSelected) || row(for: previousSelected) == nil {
+            if let previousRow, !hits.isEmpty {
+                selected = hits[min(previousRow, hits.count - 1)].path
+            } else {
+                selected = nil
+            }
+        }
+    }
     func reveal(_ hit: SearchHit) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: hit.path)]) }
     func copyPath(_ hit: SearchHit) {
         NSPasteboard.general.clearContents()

@@ -595,6 +595,11 @@ impl Engine {
         self.s.volumes.rebuild(path)
     }
 
+    pub fn set_external_volume_enabled(&self, path: &Path, enabled: bool) -> Result<bool, String> {
+        if !self.s.owner() { return Err("请重新载入搜索引擎后再修改索引设置。".into()); }
+        self.s.volumes.set_enabled(path, enabled)
+    }
+
     pub fn rebuild_folder_index(&self, path: &Path) -> Result<(), String> {
         if !self.s.owner() { return Err("请重新载入搜索引擎后再重建索引。".into()); }
         self.s.volumes.rebuild_folder(path)

@@ -159,6 +159,33 @@ actor SearchResultsStore {
         } onCancel: { cancellation.cancel() }
     }
 
+    func removePath(_ path: String, isDirectory: Bool, generation: Int) -> ResultsSnapshot? {
+        cache.removeAll()
+        cacheOrder.removeAll()
+        catalogRoot = nil
+        guard generation == self.generation, let current else { return nil }
+        let prefix = isDirectory ? (path.hasSuffix("/") ? path : path + "/") : nil
+        var remaining: [SearchHit] = []
+        remaining.reserveCapacity(current.rows.count)
+        var removed = false
+        for hit in current.rows {
+            if hit.path == path || (prefix.map { hit.path.hasPrefix($0) } ?? false) {
+                removed = true
+            } else {
+                remaining.append(hit)
+            }
+        }
+        guard removed else { return nil }
+        var positions: [String: Int] = [:]
+        positions.reserveCapacity(remaining.count)
+        for (index, hit) in remaining.enumerated() { positions[hit.path] = index }
+        let updated = ResultSet(rows: SearchRows(remaining), positions: positions, sharedNames: sharedNames)
+        updated.sort = current.sort
+        updated.directoriesFirst = current.directoriesFirst
+        self.current = updated
+        return snapshot(updated)
+    }
+
     private func configure(sort: ResultSort?, directoriesFirst: Bool, revision: Int) {
         guard revision >= orderingRevision else { return }
         self.sort = sort

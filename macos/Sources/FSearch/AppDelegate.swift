@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct SearchWindowRoot: View {
     @ObservedObject var model: SearchModel
+    let permissions: StoragePermissions
     let delegate: AppDelegate
     @Environment(\.openWindow) private var openWindow
     @AppStorage("FSearch.showSidebar") private var showSidebar = true
@@ -47,7 +48,7 @@ struct SearchWindowRoot: View {
 
     var body: some View {
         let minimumWidth = SearchWindowLayout.minimumWidth(showSidebar: showSidebar, showInspector: showInspector)
-        SearchView(model: model)
+        SearchView(model: model, permissions: permissions)
             .frame(minWidth: minimumWidth, minHeight: 560)
             .background(WindowRegistration(minimumWidth: minimumWidth) { delegate.searchWindow = $0 })
             .onAppear { delegate.reopenSearch = { openWindow(id: "search") } }

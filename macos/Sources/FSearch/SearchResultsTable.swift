@@ -54,6 +54,8 @@ struct SearchResultsTable: NSViewRepresentable {
         table.doubleAction = #selector(Coordinator.openSelection)
         table.preview = { [weak coordinator = context.coordinator] in coordinator?.previewSelection() }
         table.copyFile = { [weak coordinator = context.coordinator] in coordinator?.copyFileSelection() }
+        table.trash = { [weak coordinator = context.coordinator] in coordinator?.trashSelection() }
+        table.deletePermanently = { [weak coordinator = context.coordinator] in coordinator?.deletePermanentlySelection() }
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.menu = context.coordinator.makeMenu()
@@ -73,7 +75,7 @@ struct SearchResultsTable: NSViewRepresentable {
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) { coordinator.stop() }
 
-    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
+    @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation, NSMenuDelegate {
         let model: SearchModel
         var preview: (SearchHit) -> Void
         private weak var table: NSTableView?
@@ -317,15 +319,58 @@ struct SearchResultsTable: NSViewRepresentable {
         @objc func copyFileSelection() { if let selected { model.copyFile(selected) } }
         @objc private func copyPathSelection() { if let selected { model.copyPath(selected) } }
         @objc private func terminalSelection() { if let selected { model.openTerminal(selected) } }
+        @objc func trashSelection() { if let selected { model.trash(selected) } }
+        @objc func deletePermanentlySelection() { if let selected { model.deletePermanently(selected) } }
+
+        private static let openWithMenuID = NSUserInterfaceItemIdentifier("FSearch.openWithMenu")
 
         func makeMenu() -> NSMenu {
             let menu = NSMenu()
-            for (title, action) in [(L("打开"), #selector(openSelection)), (L("快速查看"), #selector(previewSelection)), (L("在访达中显示"), #selector(revealSelection)), (L("复制文件"), #selector(copyFileSelection)), (L("复制路径"), #selector(copyPathSelection)), (L("在终端中打开"), #selector(terminalSelection))] {
+            let openItem = NSMenuItem(title: L("打开"), action: #selector(openSelection), keyEquivalent: "")
+            openItem.target = self
+            menu.addItem(openItem)
+
+            let openWithItem = NSMenuItem(title: L("打开方式"), action: nil, keyEquivalent: "")
+            let openWithMenu = NSMenu()
+            openWithMenu.identifier = Self.openWithMenuID
+            openWithMenu.delegate = self
+            openWithItem.submenu = openWithMenu
+            menu.addItem(openWithItem)
+
+            let previewItem = NSMenuItem(title: L("快速查看"), action: #selector(previewSelection), keyEquivalent: "")
+            previewItem.target = self
+            menu.addItem(previewItem)
+
+            menu.addItem(.separator())
+
+            for (title, action) in [(L("在访达中显示"), #selector(revealSelection)),
+                                    (L("复制文件"), #selector(copyFileSelection)),
+                                    (L("复制路径"), #selector(copyPathSelection)),
+                                    (L("在终端中打开"), #selector(terminalSelection))] {
                 let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
                 item.target = self
                 menu.addItem(item)
             }
+
+            menu.addItem(.separator())
+
+            let trashItem = NSMenuItem(title: L("移到废纸篓"), action: #selector(trashSelection), keyEquivalent: "")
+            trashItem.target = self
+            trashItem.keyEquivalentModifierMask = []
+            menu.addItem(trashItem)
+
+            let deleteItem = NSMenuItem(title: L("立即删除…"), action: #selector(deletePermanentlySelection), keyEquivalent: "")
+            deleteItem.target = self
+            deleteItem.isAlternate = true
+            deleteItem.keyEquivalentModifierMask = [.option]
+            menu.addItem(deleteItem)
+
             return menu
+        }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            guard menu.identifier == Self.openWithMenuID else { return }
+            FileActions.populateOpenWithMenu(menu, for: selected, model: model)
         }
 
         func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { selected != nil }
@@ -343,6 +388,8 @@ struct SearchResultsTable: NSViewRepresentable {
 private final class ResultsTableView: NSTableView {
     var preview: (() -> Void)?
     var copyFile: (() -> Void)?
+    var trash: (() -> Void)?
+    var deletePermanently: (() -> Void)?
 
     @objc func copy(_ sender: Any?) { if selectedRow >= 0 { copyFile?() } }
 
@@ -351,8 +398,13 @@ private final class ResultsTableView: NSTableView {
         return super.validateUserInterfaceItem(item)
     }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, selectedRow >= 0 {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 49, modifiers.isEmpty, selectedRow >= 0 {
             preview?()
+        } else if event.keyCode == 51, modifiers == [.command], selectedRow >= 0 {
+            trash?()
+        } else if event.keyCode == 51, modifiers == [.command, .option], selectedRow >= 0 {
+            deletePermanently?()
         } else { super.keyDown(with: event) }
     }
 

@@ -79,6 +79,7 @@
 "已暂停自动更新，搜索结果保持暂停时的内容；重新开启后会补上期间的改动。" = "Automatic updates are paused; results stay as they were. Turning them back on catches up on what changed.";
 "需要重新载入" = "Reload needed";
 "已选择" = "Selected";
+"已关闭" = "Off";
 "应用" = "Applications";
 "应用程序" = "Application";
 "开发构建" = "Development build";
@@ -152,6 +153,7 @@
 "最小大小不能大于最大大小。" = "The minimum size must not exceed the maximum size.";
 "最近修改" = "Recently Modified";
 "未允许" = "Not allowed";
+"未授权" = "Not authorized";
 "未启用筛选" = "No active filters";
 "未建立索引" = "Not indexed";
 "未找到搜索引擎，请先运行 scripts/build-app.sh 构建应用。" = "The search engine was not found. Build the app with scripts/build-app.sh first.";
@@ -287,3 +289,18 @@
 "版本 %@ 已下载，重新启动即可安装。" = "Version %@ has been downloaded. Restart to install it.";
 "稍后" = "Later";
 "请先将 FSearch 移到可写的“应用程序”文件夹，再安装更新。" = "Move FSearch to an Applications folder you can write to before installing updates.";
+
+"%@（默认）" = "%@ (Default)";
+"其他…" = "Other…";
+"打开方式" = "Open With";
+"无可用应用程序" = "No Applications Available";
+"无法使用所选应用程序打开文件，请确认文件仍在原位置且应用可用。" = "Could not open the file with the selected application. Make sure the file still exists and the app is available.";
+"无法删除“%@”：%@" = "Could not delete “%@”: %@";
+"无法将“%@”移到废纸篓：%@" = "Could not move “%@” to the Trash: %@";
+"此项目将被立即删除，无法撤销。\n%@" = "This item will be deleted immediately. You can’t undo this action.\n%@";
+"确定要将“%@”移到废纸篓吗？" = "Are you sure you want to move “%@” to the Trash?";
+"确定要立即删除“%@”吗？" = "Are you sure you want to delete “%@” immediately?";
+"移到废纸篓" = "Move to Trash";
+"立即删除" = "Delete Immediately";
+"立即删除…" = "Delete Immediately…";
+"选择应用程序" = "Choose Application";

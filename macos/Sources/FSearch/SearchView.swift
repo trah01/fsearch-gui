@@ -5,6 +5,7 @@ import QuickLook
 struct SearchView: View {
     @ObservedObject private var language = LanguageSettings.shared
     @ObservedObject var model: SearchModel
+    let permissions: StoragePermissions
     @ObservedObject private var appearance = AppearanceSettings.shared
     @State private var searchFocus = 0
     @State private var previewURL: URL?
@@ -14,20 +15,38 @@ struct SearchView: View {
     @FocusState private var extensionsFocused: Bool
     @AppStorage("FSearch.showSidebar") private var showSidebar = true
     @AppStorage("FSearch.showInspector") private var showInspector = true
+    @AppStorage("FSearch.sidebarWidth") private var storedSidebarWidth: Double = 0
+    @AppStorage("FSearch.inspectorWidth") private var storedInspectorWidth: Double = 0
     @AppStorage("FSearch.gridView") private var gridView = false
 
     var body: some View {
         GeometryReader { geometry in
-            let sidebarWidth = SearchWindowLayout.sidebarWidth(for: geometry.size.width)
-            let inspectorWidth = showInspector ? SearchWindowLayout.inspectorWidth(for: geometry.size.width) : 0
+            let widths = SearchWindowLayout.resolve(
+                totalWidth: geometry.size.width,
+                showSidebar: showSidebar,
+                storedSidebar: storedSidebarWidth,
+                showInspector: showInspector,
+                storedInspector: storedInspectorWidth
+            )
+            let sidebarWidth = widths.sidebar
+            let inspectorWidth = widths.inspector
             let contentLeadingEdge = showSidebar ? sidebarWidth + 1 : 0
             let contentWidth = max(0, geometry.size.width - contentLeadingEdge - (inspectorWidth > 0 ? inspectorWidth + 1 : 0))
             let contentTrailingEdge = contentLeadingEdge + contentWidth - 16
             HStack(alignment: .top, spacing: 0) {
                 if showSidebar {
-                    SearchSidebar(model: model)
+                    SearchSidebar(model: model, permissions: permissions)
                         .frame(width: sidebarWidth)
-                    Divider()
+                    SidebarResizeDivider(
+                        currentWidth: sidebarWidth,
+                        direction: 1,
+                        onResize: { width in
+                            storedSidebarWidth = Double(SearchWindowLayout.clampedSidebarWidth(
+                                width, totalWidth: geometry.size.width, inspectorWidth: inspectorWidth
+                            ))
+                        },
+                        onReset: { storedSidebarWidth = 0 }
+                    )
                 }
                 VStack(spacing: 0) {
                     filterBar
@@ -40,7 +59,16 @@ struct SearchView: View {
                 .frame(maxHeight: .infinity)
                 .background(AppAppearance.panel)
                 if inspectorWidth > 0 {
-                    Divider()
+                    SidebarResizeDivider(
+                        currentWidth: inspectorWidth,
+                        direction: -1,
+                        onResize: { width in
+                            storedInspectorWidth = Double(SearchWindowLayout.clampedInspectorWidth(
+                                width, totalWidth: geometry.size.width, sidebarWidth: sidebarWidth
+                            ))
+                        },
+                        onReset: { storedInspectorWidth = 0 }
+                    )
                     FileInspector(hit: model.selectedHit, model: model, preview: preview)
                         .frame(width: inspectorWidth)
                         .frame(maxHeight: .infinity)
@@ -48,10 +76,7 @@ struct SearchView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    HStack(spacing: 4) {
-                        sidebarToggle
-                        windowActions
-                    }
+                    sidebarToggle
                 }
                 ToolbarItem(placement: .navigation) {
                     ColumnAlignedToolbarItem(leadingEdge: contentLeadingEdge, trailingEdge: contentTrailingEdge,
@@ -104,25 +129,18 @@ struct SearchView: View {
     }
 
     private var windowActions: some View {
-        HStack(spacing: 4) {
-            PopupButton(actions: [
-                PopupAction(L("选择搜索文件夹…"), perform: model.chooseFolder),
-                PopupAction(L("清除筛选"), perform: model.resetFilters),
-                .separator,
-                PopupAction(L("刷新结果"), perform: model.search),
-                PopupAction(L("设置…")) { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
-            ], chevron: false, toolbarControl: true) {
-                Image(systemName: "ellipsis")
-            }
-            .fixedSize()
-            .help(L("更多操作"))
-            .accessibilityLabel(L("更多操作"))
-            Button { showInspector.toggle() } label: { Image(systemName: "sidebar.right") }
-                .buttonStyle(WindowToolbarButtonStyle(active: showInspector))
-                .help(showInspector ? L("隐藏文件详情") : L("显示文件详情"))
-                .accessibilityLabel(showInspector ? L("隐藏文件详情") : L("显示文件详情"))
-                .keyboardShortcut("i", modifiers: [.control, .command])
+        PopupButton(actions: [
+            PopupAction(L("选择搜索文件夹…"), perform: model.chooseFolder),
+            PopupAction(L("清除筛选"), perform: model.resetFilters),
+            .separator,
+            PopupAction(L("刷新结果"), perform: model.search),
+            PopupAction(L("设置…")) { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
+        ]) {
+            Text(L("更多操作"))
         }
+        .filterChip(active: false)
+        .help(L("更多操作"))
+        .accessibilityLabel(L("更多操作"))
     }
 
     private var searchBar: some View {
@@ -234,6 +252,7 @@ struct SearchView: View {
                     .onSubmit(model.search)
                     .id("extensions")
             }
+            windowActions
         }
     }
 
@@ -302,12 +321,21 @@ struct SearchView: View {
     }
 
     private var displayControls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             HStack(spacing: 0) {
                 displayButton("list.bullet", title: L("列表视图"), selected: !gridView) { gridView = false }
                 displayButton("square.grid.2x2", title: L("网格视图"), selected: gridView) { gridView = true }
             }
+            inspectorToggle
         }
+    }
+
+    private var inspectorToggle: some View {
+        Button { showInspector.toggle() } label: { Image(systemName: "sidebar.right") }
+            .buttonStyle(WindowToolbarButtonStyle(active: showInspector))
+            .help(showInspector ? L("隐藏文件详情") : L("显示文件详情"))
+            .accessibilityLabel(showInspector ? L("隐藏文件详情") : L("显示文件详情"))
+            .keyboardShortcut("i", modifiers: [.control, .command])
     }
 
     private func displayButton(_ symbol: String, title: String, selected: Bool, action: @escaping () -> Void) -> some View {
