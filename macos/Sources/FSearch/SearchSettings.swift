@@ -102,48 +102,74 @@ struct SearchSettingsView: View {
 
     var body: some View {
         SettingsPane {
-            VStack(spacing: 12) {
+            SettingsSection(
+                L("默认搜索"),
+                footer: L("新搜索和下次打开时使用此排序；点击结果列表的表头或工具栏排序按钮也会同步更新。")
+            ) {
                 SettingsRow(L("默认搜索位置")) {
-                    Text(settings.defaultScope.isEmpty ? L("这台 Mac") : (settings.defaultScope as NSString).lastPathComponent)
-                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(settings.defaultScope)
-                    Menu(L("更改…")) {
-                        Button(L("这台 Mac")) { settings.defaultScope = "" }
-                        Button(L("选择文件夹…"), action: settings.chooseDefaultFolder)
-                    }.fixedSize()
-                }
-                SettingsRow(L("默认排序")) {
                     HStack(spacing: 8) {
+                        Text(settings.defaultScope.isEmpty ? L("这台 Mac") : (settings.defaultScope as NSString).lastPathComponent)
+                            .font(.system(size: 12.5))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(AppAppearance.muted)
+                            .help(settings.defaultScope)
+                        Menu(L("更改…")) {
+                            Button(L("这台 Mac")) { settings.defaultScope = "" }
+                            Button(L("选择文件夹…"), action: settings.chooseDefaultFolder)
+                        }
+                        .fixedSize()
+                    }
+                }
+                SettingsDivider()
+                SettingsRow(L("默认排序")) {
+                    HStack(spacing: 6) {
                         Picker(L("默认排序"), selection: sortColumn) {
                             Text(L("相关性")).tag(ResultColumn?.none)
                             ForEach(SearchSettings.sortColumns, id: \.self) { column in
                                 Text(column.title).tag(ResultColumn?.some(column))
                             }
-                        }.labelsHidden().frame(width: 130)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
                         Picker(L("排序方向"), selection: sortAscending) {
                             Text(L("升序")).tag(true)
                             Text(L("降序")).tag(false)
-                        }.labelsHidden().frame(width: 90).disabled(settings.sort == nil)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .disabled(settings.sort == nil)
                     }
                 }
-                SettingsNote(L("新搜索和下次打开时使用此排序；点击结果列表的表头或工具栏排序按钮也会同步更新。"))
+                SettingsDivider()
                 SettingsRow(L("文件夹优先")) {
-                    Toggle(L("文件夹优先"), isOn: $settings.directoriesFirst).labelsHidden().toggleStyle(.switch)
+                    Toggle(L("文件夹优先"), isOn: $settings.directoriesFirst)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                SettingsDivider()
+                SettingsRow(L("记住上次筛选")) {
+                    Toggle(L("记住上次筛选"), isOn: $settings.rememberFilters)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
             }
-            Divider()
-            SettingsRow(L("记住上次筛选")) {
-                Toggle(L("记住上次筛选"), isOn: $settings.rememberFilters).labelsHidden().toggleStyle(.switch)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
+            SettingsSection(
+                L("性能"),
+                footer: settings.loadingMode == .onDemand
+                    ? L("先显示 3000 项，滚动时继续加载。筛选和排序对全部匹配结果生效。")
+                    : L("一次显示全部匹配结果，内存占用可能超过 1 GB，不推荐开启。建议选择“滚动时继续加载”。"),
+                warningFooter: settings.loadingMode == .full
+            ) {
                 SettingsRow(L("搜索结果加载")) {
                     Picker(L("搜索结果加载"), selection: $settings.loadingMode) {
                         ForEach(ResultLoadingMode.allCases) { Text($0.title).tag($0) }
-                    }.labelsHidden().frame(width: 180)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                SettingsNote(settings.loadingMode == .onDemand
-                    ? L("先显示 3000 项，滚动时继续加载。筛选和排序对全部匹配结果生效。")
-                    : L("一次显示全部匹配结果，内存占用可能超过 1 GB，不推荐开启。建议选择“滚动时继续加载”。"))
             }
         }
     }

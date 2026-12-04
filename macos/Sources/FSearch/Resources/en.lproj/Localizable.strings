@@ -304,3 +304,12 @@
 "立即删除" = "Delete Immediately";
 "立即删除…" = "Delete Immediately…";
 "选择应用程序" = "Choose Application";
+
+"启动与唤起" = "Startup & Shortcut";
+"窗口" = "Window";
+"默认搜索" = "Default Search";
+"排序方向" = "Sort Direction";
+"性能" = "Performance";
+"语言与外观" = "Language & Appearance";
+"界面布局" = "Layout";
+"项目信息" = "Project";

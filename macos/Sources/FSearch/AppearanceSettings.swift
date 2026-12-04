@@ -75,33 +75,7 @@ final class AppearanceSettings: ObservableObject {
     func reset() { mode = .system; theme = .blue; compactRows = false }
 }
 
-struct AppSettingsView: View {
-    @ObservedObject private var language = LanguageSettings.shared
-    let permissions: StoragePermissions
-    @ObservedObject private var appearance = AppearanceSettings.shared
-
-    var body: some View {
-        TabView {
-            GeneralSettingsView()
-                .tabItem { Label(L("通用"), systemImage: "gearshape") }
-            SearchSettingsView()
-                .tabItem { Label(L("搜索"), systemImage: "magnifyingglass") }
-            StorageSettingsView(permissions: permissions)
-                .tabItem { Label(L("索引"), systemImage: "externaldrive") }
-            AppearanceSettingsView()
-                .tabItem { Label(L("外观"), systemImage: "paintpalette") }
-            AboutSettingsView()
-                .tabItem { Label(L("关于"), systemImage: "info.circle") }
-        }
-        .padding(.top, 8)
-        .frame(width: 700, height: 560)
-        .background(AppAppearance.background)
-        .tint(AppAppearance.accent)
-        .onAppear { appearance.applyAppearance() }
-    }
-}
-
-private struct AppearanceSettingsView: View {
+struct AppearanceSettingsView: View {
     @ObservedObject private var appearance = AppearanceSettings.shared
     @ObservedObject private var language = LanguageSettings.shared
     @AppStorage("FSearch.showSidebar") private var showSidebar = true
@@ -109,63 +83,176 @@ private struct AppearanceSettingsView: View {
 
     var body: some View {
         SettingsPane {
-            SettingsRow(L("语言")) {
-                Picker(L("语言"), selection: $language.selection) {
-                    ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
-                }.labelsHidden().frame(width: 220)
-            }
-            SettingsNote(L("部分系统窗口将在重新启动后使用新语言。"))
-            Divider()
-            VStack(spacing: 12) {
-                SettingsRow(L("外观")) {
-                    Picker(L("外观"), selection: $appearance.mode) {
-                        ForEach(AppearanceMode.allCases) { Text($0.rawValue.localized).tag($0) }
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 280)
+            SettingsSection(
+                L("语言与外观"),
+                footer: L("部分系统窗口将在重新启动后使用新语言。")
+            ) {
+                SettingsRow(L("语言")) {
+                    Picker(L("语言"), selection: $language.selection) {
+                        ForEach(AppLanguage.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
+                SettingsDivider()
+                HStack(alignment: .center, spacing: 14) {
+                    Text(L("外观"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(AppAppearance.text)
+                    Spacer(minLength: 12)
+                    HStack(spacing: 10) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            AppearanceModeCard(mode: mode, selected: appearance.mode == mode) {
+                                appearance.mode = mode
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                SettingsDivider()
                 SettingsRow(L("强调色")) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         ForEach(ThemeColor.allCases) { themeSwatch($0) }
                     }
                 }
             }
-            Divider()
-            VStack(spacing: 12) {
+            SettingsSection(L("界面布局")) {
                 SettingsRow(L("列表行距")) {
                     Picker(L("列表行距"), selection: $appearance.compactRows) {
                         Text(L("标准")).tag(false)
                         Text(L("紧凑")).tag(true)
-                    }.labelsHidden().pickerStyle(.segmented).frame(width: 180)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 148)
                 }
+                SettingsDivider()
                 SettingsRow(L("显示左侧栏")) {
-                    Toggle(L("显示左侧栏"), isOn: $showSidebar).labelsHidden().toggleStyle(.switch)
+                    Toggle(L("显示左侧栏"), isOn: $showSidebar)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
+                SettingsDivider()
                 SettingsRow(L("显示文件详情")) {
-                    Toggle(L("显示文件详情"), isOn: $showInspector).labelsHidden().toggleStyle(.switch)
+                    Toggle(L("显示文件详情"), isOn: $showInspector)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
             }
             HStack {
                 Spacer()
-                Button(L("恢复外观默认设置")) { appearance.reset(); showSidebar = true; showInspector = true }
+                Button(L("恢复外观默认设置")) {
+                    appearance.reset()
+                    showSidebar = true
+                    showInspector = true
+                }
+                .controlSize(.small)
             }
         }
     }
 
     private func themeSwatch(_ theme: ThemeColor) -> some View {
         let selected = appearance.theme == theme
+        let fill = theme == .white ? Color.white : Color(nsColor: AppAppearance.native(theme.light, theme.dark))
+        let checkColor = theme == .white ? Color(nsColor: NSColor(srgbRed: 0.13, green: 0.13, blue: 0.13, alpha: 1)) : Color.white
         return Button { appearance.theme = theme } label: {
             Circle()
-                .fill(theme == .white ? Color.white : Color(nsColor: AppAppearance.native(theme.light, theme.dark)))
+                .fill(fill)
                 .frame(width: 20, height: 20)
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 1))
-                .padding(4)
-                .overlay(Circle().strokeBorder(selected ? Color.primary.opacity(0.85) : .clear, lineWidth: 1.5))
-                .frame(width: 30, height: 30)
-                .contentShape(Rectangle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.8))
+                .overlay {
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(checkColor)
+                    }
+                }
+                .padding(3)
+                .overlay(Circle().strokeBorder(selected ? AppAppearance.accent.opacity(0.8) : .clear, lineWidth: 1.5))
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(theme.rawValue.localized)
         .accessibilityLabel(theme.rawValue.localized)
         .accessibilityValue(selected ? L("已选择") : L("未选择"))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+private struct AppearanceModeCard: View {
+    let mode: AppearanceMode
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                preview
+                    .frame(width: 66, height: 42)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(selected ? AppAppearance.accent : AppAppearance.border, lineWidth: selected ? 2 : 1)
+                    )
+                Text(mode.rawValue.localized)
+                    .font(.system(size: 11, weight: selected ? .medium : .regular))
+                    .foregroundStyle(selected ? AppAppearance.text : AppAppearance.muted)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private var preview: some View {
+        switch mode {
+        case .light:
+            miniWindow(dark: false)
+        case .dark:
+            miniWindow(dark: true)
+        case .system:
+            HStack(spacing: 0) {
+                miniWindow(dark: false).frame(width: 33, alignment: .leading).clipped()
+                miniWindow(dark: true).frame(width: 33, alignment: .trailing).clipped()
+            }
+        }
+    }
+
+    private func miniWindow(dark: Bool) -> some View {
+        let bg = dark ? Color(red: 0.12, green: 0.12, blue: 0.13) : Color.white
+        let bar = dark ? Color(red: 0.18, green: 0.18, blue: 0.20) : Color(red: 0.94, green: 0.94, blue: 0.96)
+        let line = dark ? Color.white.opacity(0.22) : Color.black.opacity(0.14)
+        let dot = dark ? Color.white.opacity(0.32) : Color.black.opacity(0.20)
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 2) {
+                    Circle().fill(dot).frame(width: 3.5, height: 3.5)
+                    Circle().fill(dot).frame(width: 3.5, height: 3.5)
+                }
+                RoundedRectangle(cornerRadius: 1).fill(line).frame(width: 12, height: 2.5)
+                RoundedRectangle(cornerRadius: 1).fill(line).frame(width: 10, height: 2.5)
+                Spacer(minLength: 0)
+            }
+            .padding(4)
+            .frame(width: 20, maxHeight: .infinity, alignment: .topLeading)
+            .background(bar)
+
+            VStack(alignment: .leading, spacing: 4) {
+                RoundedRectangle(cornerRadius: 1.5).fill(line).frame(width: 30, height: 3.5)
+                RoundedRectangle(cornerRadius: 1.5).fill(line.opacity(0.7)).frame(width: 24, height: 3)
+                RoundedRectangle(cornerRadius: 1.5).fill(line.opacity(0.7)).frame(width: 28, height: 3)
+                Spacer(minLength: 0)
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(bg)
+        }
+        .frame(width: 66, height: 42)
     }
 }

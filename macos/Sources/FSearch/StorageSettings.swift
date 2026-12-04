@@ -38,12 +38,16 @@ struct StorageSettingsView: View {
     }
 
     private var diskSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(L("磁盘")).font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text(L("磁盘"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppAppearance.muted)
+                    .padding(.leading, 4)
                 Spacer()
-                if permissions.busy { ProgressView().controlSize(.small) }
+                if permissions.busy { ProgressView().controlSize(.mini) }
                 Button(L("刷新")) { Task { await permissions.refresh() } }
+                    .controlSize(.small)
                     .disabled(permissions.busy)
             }
             SettingsGroupCard {
@@ -62,7 +66,7 @@ struct StorageSettingsView: View {
                     onRefresh: { Task { await permissions.rebuild(nil) } }
                 )
                 ForEach(permissions.volumes) { volume in
-                    Divider().padding(.leading, 56)
+                    SettingsDivider(leading: 58)
                     let pending = permissions.pendingVolumes.contains(volume.path)
                     diskRow(
                         title: volume.name,
@@ -88,6 +92,7 @@ struct StorageSettingsView: View {
                     SettingsNote(L("当前搜索引擎需要重新载入，才能使用新的索引设置。"))
                     Spacer()
                     Button(L("重新载入")) { Task { await permissions.reload() } }
+                        .controlSize(.small)
                         .disabled(permissions.indexing)
                 }
             }
@@ -169,24 +174,31 @@ struct StorageSettingsView: View {
                 Toggle(title, isOn: isOn)
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .controlSize(.small)
                     .disabled(toggleDisabled)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(minHeight: 56)
+        .frame(minHeight: 54)
         .help(help)
     }
 
     private var exclusionsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(L("排除文件夹")).font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(L("排除文件夹"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppAppearance.muted)
+                    .padding(.leading, 4)
                 Spacer()
                 Button(L("移除")) {
                     if let selectedExclusion { permissions.removeExcludedFolder(selectedExclusion); self.selectedExclusion = nil }
-                }.disabled(selectedExclusion == nil || permissions.busy || !permissions.supportsSettings)
+                }
+                .controlSize(.small)
+                .disabled(selectedExclusion == nil || permissions.busy || !permissions.supportsSettings)
                 Button(L("添加…"), action: permissions.addExcludedFolders)
+                    .controlSize(.small)
                     .disabled(permissions.busy || !permissions.supportsSettings)
             }
             SettingsGroupCard {
@@ -195,11 +207,11 @@ struct StorageSettingsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(AppAppearance.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 11)
                 } else {
                     ForEach(Array(permissions.excludedFolders.enumerated()), id: \.element) { index, path in
-                        if index > 0 { Divider().padding(.leading, 36) }
+                        if index > 0 { SettingsDivider(leading: 38) }
                         Button { selectedExclusion = path } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: "folder")
@@ -208,7 +220,7 @@ struct StorageSettingsView: View {
                                 Spacer(minLength: 0)
                             }
                             .foregroundStyle(selectedExclusion == path ? AppAppearance.onAccent : AppAppearance.text)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .frame(height: 34)
                             .background(selectedExclusion == path ? AppAppearance.selection : .clear)
                             .contentShape(Rectangle())
@@ -252,7 +264,7 @@ struct StorageSettingsView: View {
                         Button(L("打开系统设置"), action: permissions.requestFullAccess)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
             if permissions.fullAccess != true || !permissions.activeAccess {
@@ -262,27 +274,13 @@ struct StorageSettingsView: View {
                     }
                     Spacer()
                     Button(L("显示应用位置"), action: permissions.showApplication)
+                        .controlSize(.small)
                     Button(L("重新载入权限")) { Task { await permissions.reload() } }
+                        .controlSize(.small)
                         .disabled(permissions.busy || permissions.indexing)
                 }
             }
         }
-    }
-}
-
-private struct SettingsGroupCard<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(spacing: 0) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppAppearance.settingsGroup, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(AppAppearance.border.opacity(0.75), lineWidth: 0.8)
-                    .allowsHitTesting(false)
-            )
     }
 }
 

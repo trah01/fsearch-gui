@@ -7,63 +7,111 @@ struct AboutSettingsView: View {
 
     var body: some View {
         SettingsPane {
-            HStack(spacing: 14) {
-                if let icon = NSApp.applicationIconImage {
-                    Image(nsImage: icon).resizable().frame(width: 56, height: 56).accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("FSearch").font(.system(size: 16, weight: .semibold))
-                    Text(L("版本 \(String(describing: AppInformation.version))")).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Link(L("GitHub 项目"), destination: AppInformation.projectURL)
-            }
-            Divider()
-            VStack(spacing: 12) {
-                SettingsRow(L("软件更新")) {
+            SettingsGroupCard {
+                HStack(spacing: 12) {
+                    if let icon = NSApp.applicationIconImage {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 48, height: 48)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("FSearch")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(AppAppearance.text)
+                        Text(L("版本 \(String(describing: AppInformation.version))"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppAppearance.muted)
+                    }
+                    Spacer(minLength: 12)
                     if updater.isBusy {
                         ProgressView().controlSize(.small)
                     }
                     Button(L("检查更新…"), action: updater.checkForUpdates)
                         .disabled(!updater.canCheckForUpdates)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
                 if let status = updater.status {
-                    HStack {
-                        SettingsNote(status)
-                        Spacer()
+                    SettingsDivider()
+                    HStack(spacing: 12) {
+                        Text(status)
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppAppearance.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
                         if updater.hasUpdateAction {
                             Button(updater.actionTitle, action: updater.performUpdateAction)
+                                .controlSize(.small)
                         }
                     }
-                }
-                SettingsRow(L("自动检查更新")) {
-                    Toggle(L("自动检查更新"), isOn: $updater.automaticallyChecksForUpdates)
-                        .labelsHidden().toggleStyle(.switch).disabled(!updater.isConfigured)
-                }
-                SettingsRow(L("自动下载更新")) {
-                    Toggle(L("自动下载更新"), isOn: $updater.automaticallyDownloadsUpdates)
-                        .labelsHidden().toggleStyle(.switch)
-                        .disabled(!updater.isConfigured || !updater.automaticallyChecksForUpdates)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                 }
             }
-            if updater.isConfigured {
-                SettingsNote(L("更新在应用内下载并校验，安装后重新启动即可使用新版本。"))
-            } else {
-                HStack {
-                    SettingsNote(L("此构建暂不支持自动更新，可前往 GitHub 下载新版本。"))
-                    Spacer()
-                    Link(L("下载更新"), destination: AppInformation.releasesURL)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text(L("软件更新"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppAppearance.muted)
+                    .padding(.leading, 4)
+                SettingsGroupCard {
+                    SettingsRow(L("自动检查更新")) {
+                        Toggle(L("自动检查更新"), isOn: $updater.automaticallyChecksForUpdates)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(!updater.isConfigured)
+                    }
+                    SettingsDivider()
+                    SettingsRow(L("自动下载更新")) {
+                        Toggle(L("自动下载更新"), isOn: $updater.automaticallyDownloadsUpdates)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(!updater.isConfigured || !updater.automaticallyChecksForUpdates)
+                    }
+                }
+                if updater.isConfigured {
+                    SettingsNote(L("更新在应用内下载并校验，安装后重新启动即可使用新版本。"))
+                } else {
+                    HStack(spacing: 8) {
+                        SettingsNote(L("此构建暂不支持自动更新，可前往 GitHub 下载新版本。"))
+                        Spacer(minLength: 8)
+                        Link(L("下载更新"), destination: AppInformation.releasesURL)
+                            .font(.system(size: 11.5))
+                    }
                 }
             }
-            Divider()
-            SettingsRow(L("项目主页")) {
-                Link("trah01/fsearch-gui", destination: AppInformation.projectURL)
+
+            SettingsSection(
+                L("项目信息"),
+                footer: L("基于 Noah Dunnagan 的 fsearch 开发，感谢原作者及贡献者。")
+            ) {
+                SettingsRow(L("项目主页")) {
+                    externalLink("trah01/fsearch-gui", destination: AppInformation.projectURL)
+                }
+                SettingsDivider()
+                SettingsRow(L("原项目")) {
+                    externalLink("noahdunnagan/fsearch", destination: AppInformation.upstreamURL)
+                }
+                SettingsDivider()
+                SettingsRow(L("开源许可")) {
+                    Text("MIT")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AppAppearance.muted)
+                }
             }
-            SettingsRow(L("原项目")) {
-                Link("noahdunnagan/fsearch", destination: AppInformation.upstreamURL)
+        }
+    }
+
+    private func externalLink(_ title: String, destination: URL) -> some View {
+        Link(destination: destination) {
+            HStack(spacing: 4) {
+                Text(title).font(.system(size: 12.5))
+                Image(systemName: "arrow.up.forward").font(.system(size: 10, weight: .semibold))
             }
-            SettingsRow(L("开源许可")) { Text("MIT").foregroundStyle(.secondary) }
-            SettingsNote(L("基于 Noah Dunnagan 的 fsearch 开发，感谢原作者及贡献者。"))
         }
     }
 }

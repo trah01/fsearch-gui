@@ -31,9 +31,11 @@ enum AppAppearance {
     static var nativeOnResultSelection: NSColor { nativeOnAccent }
     static var onResultSelection: Color { onAccent }
     static let sidebarSelection = Color(nsColor: native(0xE4E4E6, 0x3A3A3C))
+    static let settingsSidebar = Color(nsColor: native(0xF5F5F7, 0x222224))
     static let settingsGroup = Color(nsColor: native(0xF7F7F8, 0x262628))
     static let iconBadgeMuted = Color(nsColor: native(0xE5E5EA, 0x3A3A3C))
     static let destructive = Color(nsColor: .systemRed)
+    static let warning = Color(nsColor: native(0xB45309, 0xF59E0B))
 
     static let border = Color(nsColor: native(0xDADCE0, 0x48484A))
     static let shadow = Color(nsColor: native(0x000000, 0x000000, alpha: 0.13))

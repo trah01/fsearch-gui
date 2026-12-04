@@ -113,33 +113,51 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         SettingsPane {
-            VStack(spacing: 12) {
+            SettingsSection(L("启动与唤起")) {
                 SettingsRow(L("全局搜索快捷键")) {
                     Picker(L("全局搜索快捷键"), selection: Binding(get: { settings.hotKey }, set: settings.setHotKey)) {
                         ForEach(SearchHotKey.allCases) { Text($0.title).tag($0) }
-                    }.labelsHidden().frame(width: 180)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
+                SettingsDivider()
                 SettingsRow(L("登录时启动")) {
                     Toggle(L("登录时启动"), isOn: Binding(get: { settings.loginEnabled }, set: settings.setLoginEnabled))
-                        .labelsHidden().toggleStyle(.switch)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
                 if settings.loginNeedsApproval {
-                    HStack {
-                        SettingsNote(L("请在系统设置中允许 FSearch 登录时启动。"))
-                        Spacer()
+                    SettingsDivider()
+                    HStack(spacing: 12) {
+                        Text(L("请在系统设置中允许 FSearch 登录时启动。"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppAppearance.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
                         Button(L("打开系统设置")) { SMAppService.openSystemSettingsLoginItems() }
+                            .controlSize(.small)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                 }
             }
-            Divider()
-            SettingsRow(L("关闭窗口后")) {
-                Picker(L("关闭窗口后"), selection: $settings.quitWhenClosed) {
-                    Text(L("保持后台运行")).tag(false)
-                    Text(L("退出应用")).tag(true)
-                }.labelsHidden().frame(width: 180)
+            SettingsSection(L("窗口")) {
+                SettingsRow(L("关闭窗口后")) {
+                    Picker(L("关闭窗口后"), selection: $settings.quitWhenClosed) {
+                        Text(L("保持后台运行")).tag(false)
+                        Text(L("退出应用")).tag(true)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
             }
             if let error = settings.error {
-                Text(error).font(.system(size: 12)).foregroundStyle(.red)
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppAppearance.destructive)
+                    .padding(.horizontal, 4)
             }
         }
         .onAppear { settings.refreshLoginStatus() }
