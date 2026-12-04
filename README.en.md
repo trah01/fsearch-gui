@@ -52,7 +52,7 @@ The app is created at `build/FSearch.app`. You can copy it to your Applications 
 ### First launch
 
 1. **Wait for the initial index**: FSearch-gui needs to build an index on first launch. If the index is not ready, wait a moment and click Retry (重试).
-2. **Check access permissions**: Open Settings → Index (设置 → 索引). To search protected folders on internal storage, add and enable FSearch-gui in System Settings → Privacy & Security → Full Disk Access, then return to the app and click Reload Permissions (重新载入权限).
+2. **Check access permissions**: When Full Disk Access is off, the main window shows a permission reminder with quick actions (also available in Settings → Index / 设置 → 索引). To search and read protected folders such as Desktop, Documents, Downloads, and app containers (e.g., WeChat), add and enable FSearch-gui in System Settings → Privacy & Security → Full Disk Access, then return to the app and click Reload Permissions (重新载入权限).
 3. **Add other drives**: Select an external or network drive, click Allow Access (允许访问), choose the drive's root folder, and click Update Index (更新索引). Disconnected drives are excluded from results; reconnecting a drive makes its existing index available again.
 
 ## Search and filtering

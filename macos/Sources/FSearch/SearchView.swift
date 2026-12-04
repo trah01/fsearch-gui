@@ -12,6 +12,7 @@ struct SearchView: View {
     @State private var showScopeEditor = false
     @State private var showAdvancedFilters = false
     @State private var scopeDraft = ""
+    @State private var dismissedAccessState: FullDiskAccessState?
     @FocusState private var extensionsFocused: Bool
     @AppStorage("FSearch.showSidebar") private var showSidebar = true
     @AppStorage("FSearch.showInspector") private var showInspector = true
@@ -19,38 +20,36 @@ struct SearchView: View {
     @AppStorage("FSearch.inspectorWidth") private var storedInspectorWidth: Double = 0
     @AppStorage("FSearch.gridView") private var gridView = false
 
+    private var isProtectedScope: Bool { permissions.isProtectedScope(model.scope) }
+    private var showPermissionBanner: Bool {
+        permissions.needsFullAccessReminder && dismissedAccessState != permissions.accessState
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            let widths = SearchWindowLayout.resolve(
-                totalWidth: geometry.size.width,
-                showSidebar: showSidebar,
-                storedSidebar: storedSidebarWidth,
-                showInspector: showInspector,
-                storedInspector: storedInspectorWidth
-            )
-            let sidebarWidth = widths.sidebar
-            let inspectorWidth = widths.inspector
+            let widths = SearchWindowLayout.resolve(totalWidth: geometry.size.width, showSidebar: showSidebar,
+                storedSidebar: storedSidebarWidth, showInspector: showInspector, storedInspector: storedInspectorWidth)
+            let (sidebarWidth, inspectorWidth) = (widths.sidebar, widths.inspector)
             let contentLeadingEdge = showSidebar ? sidebarWidth + 1 : 0
             let contentWidth = max(0, geometry.size.width - contentLeadingEdge - (inspectorWidth > 0 ? inspectorWidth + 1 : 0))
             let contentTrailingEdge = contentLeadingEdge + contentWidth - 16
             HStack(alignment: .top, spacing: 0) {
                 if showSidebar {
-                    SearchSidebar(model: model, permissions: permissions)
-                        .frame(width: sidebarWidth)
-                    SidebarResizeDivider(
-                        currentWidth: sidebarWidth,
-                        direction: 1,
-                        onResize: { width in
-                            storedSidebarWidth = Double(SearchWindowLayout.clampedSidebarWidth(
-                                width, totalWidth: geometry.size.width, inspectorWidth: inspectorWidth
-                            ))
-                        },
-                        onReset: { storedSidebarWidth = 0 }
-                    )
+                    SearchSidebar(model: model, permissions: permissions).frame(width: sidebarWidth)
+                    SidebarResizeDivider(currentWidth: sidebarWidth, direction: 1, onResize: { width in
+                        storedSidebarWidth = Double(SearchWindowLayout.clampedSidebarWidth(
+                            width, totalWidth: geometry.size.width, inspectorWidth: inspectorWidth))
+                    }, onReset: { storedSidebarWidth = 0 })
                 }
                 VStack(spacing: 0) {
                     filterBar
                     Divider()
+                    if showPermissionBanner {
+                        FullDiskAccessBanner(permissions: permissions, isProtectedScope: isProtectedScope) {
+                            dismissedAccessState = permissions.accessState
+                        }
+                        Divider()
+                    }
                     results
                     Divider()
                     statusBar
@@ -59,25 +58,17 @@ struct SearchView: View {
                 .frame(maxHeight: .infinity)
                 .background(AppAppearance.panel)
                 if inspectorWidth > 0 {
-                    SidebarResizeDivider(
-                        currentWidth: inspectorWidth,
-                        direction: -1,
-                        onResize: { width in
-                            storedInspectorWidth = Double(SearchWindowLayout.clampedInspectorWidth(
-                                width, totalWidth: geometry.size.width, sidebarWidth: sidebarWidth
-                            ))
-                        },
-                        onReset: { storedInspectorWidth = 0 }
-                    )
-                    FileInspector(hit: model.selectedHit, model: model, preview: preview)
+                    SidebarResizeDivider(currentWidth: inspectorWidth, direction: -1, onResize: { width in
+                        storedInspectorWidth = Double(SearchWindowLayout.clampedInspectorWidth(
+                            width, totalWidth: geometry.size.width, sidebarWidth: sidebarWidth))
+                    }, onReset: { storedInspectorWidth = 0 })
+                    FileInspector(hit: model.selectedHit, model: model, permissions: permissions, preview: preview)
                         .frame(width: inspectorWidth)
                         .frame(maxHeight: .infinity)
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    sidebarToggle
-                }
+                ToolbarItem(placement: .navigation) { sidebarToggle }
                 ToolbarItem(placement: .navigation) {
                     ColumnAlignedToolbarItem(leadingEdge: contentLeadingEdge, trailingEdge: contentTrailingEdge,
                                              height: AppAppearance.searchHeight) {
@@ -94,7 +85,19 @@ struct SearchView: View {
         .background(SearchBackdrop().ignoresSafeArea())
         .foregroundStyle(AppAppearance.text)
         .tint(AppAppearance.accent)
+        .task { await permissions.refresh(verifyAccess: false, interactive: false) }
         .onAppear { model.search() }
+        .onChange(of: model.scope) { scope in
+            if permissions.isProtectedScope(scope), dismissedAccessState == .missingPermission {
+                dismissedAccessState = nil
+            }
+        }
+        .onChange(of: permissions.accessState) { state in
+            if state == .granted { dismissedAccessState = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await permissions.refresh(verifyAccess: false, interactive: false) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .focusSearchField)) { _ in searchFocus += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .searchEngineReloaded)) { _ in model.search() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in model.search() }
@@ -349,6 +352,10 @@ struct SearchView: View {
                         Image(systemName: "magnifyingglass").font(.system(size: AppAppearance.scaled(30), weight: .light))
                         Text(model.category == .custom && model.extensions.isEmpty ? L("请输入文件后缀") : L("没有找到匹配的文件"))
                         Button(L("清除筛选"), action: model.resetFilters)
+                        if !showPermissionBanner && permissions.needsFullAccessReminder {
+                            FullDiskAccessEmptyHint(permissions: permissions)
+                                .padding(.top, 4)
+                        }
                     }
                 }
                 .font(.system(size: AppAppearance.bodyFontSize)).foregroundStyle(.secondary).padding(30).frame(maxWidth: 420)
@@ -392,33 +399,20 @@ private struct StatusBarPathButton: View {
     let action: () -> Void
     @State private var hovered = false
 
-    private var abbreviatedPath: String {
-        (path as NSString).abbreviatingWithTildeInPath
-    }
-
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: isDirectory ? "folder" : "doc")
-                    .font(.system(size: AppAppearance.scaled(10.5)))
-                Text(abbreviatedPath)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Image(systemName: isDirectory ? "folder" : "doc").font(.system(size: AppAppearance.scaled(10.5)))
+                Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
             }
             .foregroundStyle(hovered ? AppAppearance.text : AppAppearance.muted)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                hovered ? AppAppearance.controlHover : Color.clear,
-                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(hovered ? AppAppearance.controlHover : Color.clear, in: shape)
+            .contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(path)
-        .accessibilityLabel(L("在访达中显示"))
-        .accessibilityValue(path)
+        .buttonStyle(.plain).onHover { hovered = $0 }
+        .help(path).accessibilityLabel(L("在访达中显示")).accessibilityValue(path)
     }
 }
 

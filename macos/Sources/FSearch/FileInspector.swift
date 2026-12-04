@@ -16,6 +16,7 @@ struct FileInspector: View {
     @ObservedObject private var language = LanguageSettings.shared
     let hit: SearchHit?
     @ObservedObject var model: SearchModel
+    @ObservedObject var permissions: StoragePermissions
     @ObservedObject private var appearance = AppearanceSettings.shared
     let preview: (SearchHit) -> Void
     @StateObject private var details = FileDetails()
@@ -66,7 +67,15 @@ struct FileInspector: View {
                             }
                         }
                         if let error = details.error {
-                            Text(error).font(.system(size: AppAppearance.captionFontSize)).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(error)
+                                    .font(.system(size: AppAppearance.captionFontSize))
+                                    .foregroundStyle(details.missingFullAccess ? AppAppearance.warning : .secondary)
+                                if details.missingFullAccess {
+                                    Button(L("打开系统设置"), action: permissions.requestFullAccess)
+                                        .buttonStyle(FilterChipButtonStyle())
+                                }
+                            }
                         }
                     }
                     .padding(compact ? 14 : 18)
@@ -182,9 +191,10 @@ private final class FileDetails: ObservableObject {
     @Published var accessed: String?
     @Published var tags: [String] = []
     @Published var error: String?
+    @Published var missingFullAccess = false
 
     func load(_ hit: SearchHit?) async {
-        image = nil; size = nil; created = nil; modified = nil; accessed = nil; tags = []; error = nil
+        image = nil; size = nil; created = nil; modified = nil; accessed = nil; tags = []; error = nil; missingFullAccess = false
         guard let hit else { return }
         let url = URL(fileURLWithPath: hit.path)
         kind = hit.kindText
@@ -204,7 +214,13 @@ private final class FileDetails: ObservableObject {
             modified = values.modified?.formatted(SearchFormatting.date)
             accessed = values.accessed?.formatted(SearchFormatting.date)
             tags = values.tags
-        } else { error = L("无法读取文件信息，文件可能已移动或没有访问权限。") }
+        } else {
+            let hasAccess = StoragePermissions.checkAppFullDiskAccess()
+            missingFullAccess = !hasAccess
+            error = hasAccess
+                ? L("无法读取文件信息，文件可能已移动或没有访问权限。")
+                : L("无法读取文件信息。未开启“完全磁盘访问权限”，请在系统设置中授权后重试。")
+        }
         guard !hit.isDirectory else { return }
         let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 200, height: 200), scale: 2, representationTypes: .thumbnail)
         await withTaskCancellationHandler {

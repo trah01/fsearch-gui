@@ -323,3 +323,10 @@
 "已展开" = "Expanded";
 "已收起" = "Collapsed";
 "项目信息" = "Project";
+"未开启“完全磁盘访问权限”，桌面、文稿、下载及微信等应用容器中的文件无法读取。" = "Full Disk Access is off. Files in Desktop, Documents, Downloads, and app containers such as WeChat cannot be read.";
+"当前位置受系统保护，需开启“完全磁盘访问权限”才能读取其中的文件。" = "This location is protected by macOS. Enable Full Disk Access to read its files.";
+"已开启“完全磁盘访问权限”，请重新载入权限以索引受保护文件夹。" = "Full Disk Access is enabled. Reload permissions to index protected folders.";
+"正在重新载入…" = "Reloading…";
+"关闭提醒" = "Dismiss Reminder";
+"无法读取文件信息。未开启“完全磁盘访问权限”，请在系统设置中授权后重试。" = "Could not read file information. Full Disk Access is off; grant access in System Settings and try again.";
+"开启“完全磁盘访问权限”后，FSearch 才能索引和读取桌面、文稿、下载及微信等应用容器中的文件。" = "Enable Full Disk Access so FSearch can index and read files in Desktop, Documents, Downloads, and app containers such as WeChat.";

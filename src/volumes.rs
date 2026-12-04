@@ -185,7 +185,9 @@ impl VolumeIndexes {
     fn build(&self, path: &Path, id: &str, folder: bool) -> Result<(), String> {
         let root = path.as_os_str().as_bytes();
         let scanned = if folder {
-            walk::scan_folder(root, 4).map_err(|e| format!("无法扫描此文件夹：{e}"))?
+            walk::scan_folder(root, 4).map_err(|e| if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EACCES)) && (walk::SKIP.get().is_some() || !crate::has_full_disk_access()) {
+                "无法读取此文件夹，请在系统设置中开启“完全磁盘访问权限”并重新载入权限后重试。".into()
+            } else { format!("无法扫描此文件夹：{e}") })?
         } else {
             walk::scan_external(root, 4)
         };
@@ -407,7 +409,7 @@ mod tests {
         const ROOTFS: u32 = 0x0000_4000;
         const DONTBROWSE: u32 = 0x0010_0000;
         assert!(walk::is_external_mount_meta(
-            b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file",
+            b"/Users/demo/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file",
             b"apfs",
             0x04a0_9218 | DONTBROWSE,
         ));
@@ -425,24 +427,24 @@ mod tests {
 
     #[test]
     fn scope_for_custom_mount_handles_root_parent_and_subfolder() {
-        let mount = b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file";
-        let mut all = Query::parse("", "/Users/trah").unwrap();
+        let mount = b"/Users/demo/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file";
+        let mut all = Query::parse("", "/Users/demo").unwrap();
         assert!(scope_for_volume(&mut all, mount));
         assert_eq!(all.scope.as_deref(), Some(mount.as_slice()));
 
-        let mut parent = Query::parse("", "/Users/trah").unwrap();
-        parent.scope = Some(b"/Users/trah/Library/Containers/com.tencent.xinWeChat".to_vec());
+        let mut parent = Query::parse("", "/Users/demo").unwrap();
+        parent.scope = Some(b"/Users/demo/Library/Containers/com.tencent.xinWeChat".to_vec());
         assert!(scope_for_volume(&mut parent, mount));
         assert_eq!(parent.scope.as_deref(), Some(mount.as_slice()));
 
-        let mut sub = Query::parse("", "/Users/trah").unwrap();
-        let subdir = b"/Users/trah/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file/2026-02";
+        let mut sub = Query::parse("", "/Users/demo").unwrap();
+        let subdir = b"/Users/demo/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid/msg/file/2026-02";
         sub.scope = Some(subdir.to_vec());
         assert!(scope_for_volume(&mut sub, mount));
         assert_eq!(sub.scope.as_deref(), Some(subdir.as_slice()));
 
-        let mut sibling = Query::parse("", "/Users/trah").unwrap();
-        sibling.scope = Some(b"/Users/trah/Documents".to_vec());
+        let mut sibling = Query::parse("", "/Users/demo").unwrap();
+        sibling.scope = Some(b"/Users/demo/Documents".to_vec());
         assert!(!scope_for_volume(&mut sibling, mount));
     }
 }

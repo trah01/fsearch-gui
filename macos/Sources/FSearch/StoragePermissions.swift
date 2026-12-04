@@ -51,6 +51,8 @@ struct StorageVolume: Identifiable, Equatable {
 final class StoragePermissions: ObservableObject {
     @Published var fullAccess: Bool?
     @Published var activeAccess = false
+    @Published private(set) var appFullAccess = StoragePermissions.checkAppFullDiskAccess()
+    @Published private(set) var gatedPaths: [String] = StoragePermissions.defaultGatedPaths()
     @Published var volumes: [StorageVolume] = []
     @Published var busy = false
     @Published var pendingVolumes = Set<String>()
@@ -72,11 +74,20 @@ final class StoragePermissions: ObservableObject {
     private var authorizedPaths = Set<String>()
     private var scopedURLs: [String: URL] = [:]
     private var refreshing = false
+    private var reloadAttemptedWithAppAccess = false
+    private var postReloadPollTask: Task<Void, Never>?
     var indexing: Bool { internalBuilding || volumes.contains { $0.building } }
     var needsPolling: Bool { indexing || (fullAccess != nil && internalUpdated == nil) }
     var iCloudAvailable: Bool { FileManager.default.fileExists(atPath: SearchModel.cloudPath) }
     var iCloudEnabled: Bool { iCloudAvailable && !excludedFolders.contains(SearchModel.cloudPath) }
     var visibleExcludedFolders: [String] { excludedFolders.filter { $0 != SearchModel.cloudPath } }
+
+    var accessState: FullDiskAccessState {
+        guard let fullAccess else { return .checking }
+        if appFullAccess && fullAccess && activeAccess { return .granted }
+        if appFullAccess && (!fullAccess || !activeAccess) && !reloadAttemptedWithAppAccess { return .reloadRequired }
+        return .missingPermission
+    }
 
     init(client: SearchClient = SearchClient()) {
         self.client = client
@@ -124,10 +135,13 @@ final class StoragePermissions: ObservableObject {
     }
 
     private func readStatus(verifyAccess: Bool = false, recheckReadable: Bool = false, reportError: Bool = true) async {
+        let currentAppAccess = Self.checkAppFullDiskAccess()
+        set(\.appFullAccess, to: currentAppAccess)
         do {
             let response = try await checked(["op": "storage"])
             let newFullAccess = response["full_disk_access"] as? Bool
             let newActiveAccess = response["active_full_disk_access"] as? Bool ?? false
+            if !currentAppAccess || (newFullAccess == true && newActiveAccess) { reloadAttemptedWithAppAccess = false }
             let internalIndex = response["internal"] as? [String: Any] ?? [:]
             let automaticValue = internalIndex["automatic"] as? Bool
             let settings = response["settings"] as? [String: Any]
@@ -154,6 +168,7 @@ final class StoragePermissions: ObservableObject {
             }
             set(\.fullAccess, to: newFullAccess)
             set(\.activeAccess, to: newActiveAccess)
+            if let gated = response["gated_paths"] as? [String], !gated.isEmpty { set(\.gatedPaths, to: gated) }
             set(\.internalBuilding, to: internalIndex["building"] as? Bool ?? false)
             set(\.internalError, to: internalIndex["error"] as? String)
             set(\.internalEntries, to: internalIndex["entries"] as? Int)
@@ -166,6 +181,7 @@ final class StoragePermissions: ObservableObject {
             set(\.volumes, to: rows)
             set(\.error, to: nil)
         } catch {
+            if !currentAppAccess && fullAccess == nil { set(\.fullAccess, to: false) }
             if reportError { set(\.error, to: error.localizedDescription) }
         }
     }
@@ -183,14 +199,34 @@ final class StoragePermissions: ObservableObject {
 
     func reload() async {
         guard !busy, !indexing else { return }
+        let wasInactive = !activeAccess
+        let previousEntries = internalEntries ?? 0
         busy = true
         set(\.error, to: nil)
         defer { busy = false }
         do {
             try await client.restartEngine()
             await readStatus(verifyAccess: true)
+            if appFullAccess && (fullAccess != true || !activeAccess) { reloadAttemptedWithAppAccess = true }
             NotificationCenter.default.post(name: .searchEngineReloaded, object: nil)
+            if wasInactive && activeAccess { schedulePostReloadRefresh(previousEntries: previousEntries) }
         } catch { set(\.error, to: error.localizedDescription) }
+    }
+
+    private func schedulePostReloadRefresh(previousEntries: Int) {
+        postReloadPollTask?.cancel()
+        postReloadPollTask = Task { [weak self] in
+            var seen = previousEntries
+            for seconds in [1 as UInt64, 2, 3] {
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                await self.refresh(verifyAccess: false, interactive: false)
+                if let current = self.internalEntries, current != seen {
+                    seen = current
+                    NotificationCenter.default.post(name: .searchEngineReloaded, object: nil)
+                }
+            }
+        }
     }
 
     func setVolumeEnabled(_ volume: StorageVolume, enabled: Bool) {

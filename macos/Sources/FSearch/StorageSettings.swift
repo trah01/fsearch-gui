@@ -279,9 +279,13 @@ struct StorageSettingsView: View {
     }
 
     private var permissionSection: some View {
-        let granted = permissions.fullAccess == true && permissions.activeAccess
+        let granted = permissions.accessState == .granted
+        let reloadNeeded = permissions.accessState == .reloadRequired || (permissions.fullAccess == true && !permissions.activeAccess)
         let badgeSize = AppAppearance.scaled(28)
-        return SettingsSection(L("访问权限")) {
+        return SettingsSection(
+            L("访问权限"),
+            footer: L("开启“完全磁盘访问权限”后，FSearch 才能索引和读取桌面、文稿、下载及微信等应用容器中的文件。")
+        ) {
             HStack(spacing: 12) {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(granted ? AppAppearance.accent : AppAppearance.iconBadgeMuted)
@@ -296,7 +300,7 @@ struct StorageSettingsView: View {
                     Text(L("完全磁盘访问"))
                         .font(.system(size: AppAppearance.bodyFontSize, weight: .medium))
                         .foregroundStyle(AppAppearance.text)
-                    Text(permissions.fullAccess == nil ? L("正在检查…") : permissions.fullAccess == true ? L("已允许") : L("未允许"))
+                    Text(permissions.accessState == .checking ? L("正在检查…") : (granted || reloadNeeded) ? L("已允许") : L("未允许"))
                         .font(.system(size: AppAppearance.controlFontSize))
                         .foregroundStyle(AppAppearance.muted)
                 }
@@ -317,7 +321,7 @@ struct StorageSettingsView: View {
             if !granted {
                 SettingsDivider()
                 HStack(spacing: 8) {
-                    Text(permissions.fullAccess == true ? L("权限已更新，请重新载入。") : L("权限操作"))
+                    Text(reloadNeeded ? L("权限已更新，请重新载入。") : L("权限操作"))
                         .font(.system(size: AppAppearance.controlFontSize))
                         .foregroundStyle(AppAppearance.muted)
                     Spacer(minLength: 12)
