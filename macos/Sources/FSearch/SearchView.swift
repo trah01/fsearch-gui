@@ -32,6 +32,7 @@ struct SearchView: View {
             let (sidebarWidth, inspectorWidth) = (widths.sidebar, widths.inspector)
             let contentLeadingEdge = showSidebar ? sidebarWidth + 1 : 0
             let contentWidth = max(0, geometry.size.width - contentLeadingEdge - (inspectorWidth > 0 ? inspectorWidth + 1 : 0))
+            let toolbarLeadingEdge = contentLeadingEdge + 12
             let contentTrailingEdge = contentLeadingEdge + contentWidth - 16
             HStack(alignment: .top, spacing: 0) {
                 if showSidebar {
@@ -70,7 +71,7 @@ struct SearchView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) { sidebarToggle }
                 ToolbarItem(placement: .navigation) {
-                    ColumnAlignedToolbarItem(leadingEdge: contentLeadingEdge, trailingEdge: contentTrailingEdge,
+                    ColumnAlignedToolbarItem(leadingEdge: toolbarLeadingEdge, trailingEdge: contentTrailingEdge,
                                              height: AppAppearance.searchHeight) {
                         HStack(spacing: 8) {
                             searchBar.frame(maxWidth: .infinity)
