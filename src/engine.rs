@@ -1823,6 +1823,10 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (ctx, crx) = std::sync::mpsc::channel();
         let shared = Arc::new(Shared {
+            automatic: AtomicBool::new(true),
+            settings: RwLock::new(IndexSettings::default()),
+            volumes: crate::volumes::VolumeIndexes::new(d, "/h").unwrap(),
+            maintenance: maintenance::Maintenance::default(),
             live: RwLock::new(Some(Live::new(idx))),
             loading: (Mutex::new(false), Condvar::new()),
             content: RwLock::new(Content::open_shared(d.join("content"))),
