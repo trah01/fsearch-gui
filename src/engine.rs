@@ -25,9 +25,15 @@ pub use paging::{PageColumn, PageOrder, SearchPage};
 
 // Every search scans the whole overlay (~1 ms per 100k entries), and a
 // follower starting up replays everything since the save, so fold it into
-// the base once it grows: ~1 s of CPU and a ~280 MB write, about hourly on a
-// busy disk. Otherwise only twice a day; restart replays FSEvents anyway.
+// the base once it grows — and grows with the base: a big index tolerates a
+// bigger overlay. Below the soft bound compaction waits for the disk to go
+// quiet; past the hard one it runs anyway. Otherwise only twice a day;
+// restart replays FSEvents anyway. Memory caps both: an overlay entry is
+// ~190 bytes and its path twice, ~400 B at 100 bytes of path, so the hard
+// bound is ~140 MB however big the base, the soft one half of it.
 const COMPACT_PENDING: usize = 50_000;
+const COMPACT_HARD: usize = 350_000;
+const COMPACT_QUIET: Duration = Duration::from_secs(30);
 const COMPACT_EVERY: Duration = Duration::from_secs(12 * 3600);
 const SCAN_THREADS: usize = 8;
 const CONTENT_QUIET: Duration = Duration::from_secs(2);
@@ -37,8 +43,14 @@ const FOLLOW_EVERY: Duration = Duration::from_secs(10);
 /// Seconds before the last known-good moment that a relist also covers.
 const SYNC_MARGIN: u32 = 120;
 /// How long FSEvents must go without dropping events before the gap is
-/// replayed: restarting mid-burst only drops more.
+/// replayed: restarting mid-burst only drops more. Each failed replay
+/// doubles the wait, capped, so a saturated fseventsd isn't reasked hard.
 const REPLAY_QUIET: Duration = Duration::from_secs(2);
+const REPLAY_MAX: Duration = Duration::from_secs(60);
+/// Under sustained churn a relist is itself seconds of listing that
+/// immediately loses track again: at most one per this long; a due one
+/// inside the window waits it out.
+const RELIST_COOLDOWN: Duration = Duration::from_secs(300);
 
 pub struct Options {
     /// Where the index lives (`index.bin`, `content/`).
@@ -128,6 +140,9 @@ struct Shared {
     /// and the event id it started from.
     streams: std::sync::atomic::AtomicU32,
     since: AtomicU64,
+    /// The data dir as FSEvents reports it (canonicalized): events under it
+    /// always pass the skip filter, a follower sees its owner's writes.
+    ours: Vec<u8>,
     /// The stream is still replaying history (until HISTORY_DONE).
     replaying: AtomicBool,
     /// Follower: content dir mtime when its segments were last opened.
@@ -265,6 +280,15 @@ impl Engine {
         if !skip.is_empty() {
             let _ = walk::SKIP.set(skip);
         }
+        // As FSEvents reports it: real (a temp dir's /var is /private/var).
+        let real = opts.dir.canonicalize().unwrap_or_else(|_| opts.dir.clone());
+        let ours = real.as_os_str().as_bytes().to_vec();
+        // The churn folders are indexed but applied lazily (FSEARCH_NO_LAZY
+        // turns that off).
+        let lazy_dirs = walk::LazyDirs::build(opts.home.as_bytes(), std::env::var_os("FSEARCH_NO_LAZY").is_some_and(|v| v == "1"));
+        if lazy_dirs.used() {
+            let _ = walk::LAZY.set(lazy_dirs);
+        }
         let dir = opts.dir;
         let settings = IndexSettings::load(&dir)?;
         *walk::EXCLUDED.write().unwrap() = settings.excluded.iter().map(|path| path.as_os_str().as_bytes().to_vec()).collect();
@@ -294,6 +318,7 @@ impl Engine {
             stream: Mutex::new(None),
             streams: Default::default(),
             since: AtomicU64::new(0),
+            ours,
             replaying: AtomicBool::new(true),
             content_seen: Mutex::new(None),
             early: Mutex::new(Vec::new()),
@@ -348,10 +373,27 @@ impl Engine {
             s.loading.1.notify_all();
             if let Some(from) = replay {
                 // (A save from before event ids were stamped: from now.)
-                s.watch(if owner && from == 0 { fsevents::current_id() } else { from });
+                let from = if owner && from == 0 { fsevents::current_id() } else { from };
+                let head = fsevents::current_id();
+                if from > head {
+                    // fseventsd re-based its journal below the saved id (the
+                    // saved id then sits in the future): replaying from it
+                    // delivers nothing. Treat it as lost history: relist the
+                    // folders that changed since the save, and re-stamp the
+                    // id so the next save is replayable again.
+                    log(format!("saved event id {from} is ahead of the journal head {head}: relisting folders changed since the save"));
+                    s.watch(head);
+                    s.live.write().unwrap().as_mut().unwrap().event_id = head;
+                    relist_changed(&s, "event ids re-based below our save", 0);
+                } else {
+                    s.watch(from);
+                }
             }
             if let Some(l) = s.live.read().unwrap().as_ref() {
                 l.base.prefault();
+                if let Some(z) = walk::LAZY.get() {
+                    z.seed(&l.base);
+                }
             }
             if owner && s.automatic.load(Ordering::Acquire) {
                 rescan_unskipped(&s);
@@ -712,10 +754,11 @@ impl Shared {
         self.replaying.store(true, Ordering::Relaxed);
         self.since.store(since, Ordering::Relaxed);
         let n = self.streams.fetch_add(1, Ordering::Relaxed) + 1;
-        // 10 ms: a change shows in ~12 ms (fseventsd's own delay); at 0.1 s,
-        // one made within 0.1 s of another (save then rename) took ~100 ms.
-        // `Pace` keeps a busy folder from being listed that often.
-        let new = fsevents::watch(since, 0.01, self.wake.clone(), n);
+        // 0.5 s of latency lets fseventsd batch a burst of churn into one
+        // wakeup instead of one per write (an isolated change still arrives
+        // at once: the stream keeps NO_DEFER). `Pace` keeps a busy folder
+        // from being listed that often anyway.
+        let new = fsevents::watch(since, self.wake.clone(), n, &self.ours);
         *self.stream.lock().unwrap() = Some(new);
     }
 
@@ -729,6 +772,9 @@ impl Shared {
             && let Some(base) = Index::load(&path)
         {
             log(format!("following the owner's save: {} entries, replaying since {}", base.n, base.event_id));
+            if let Some(z) = walk::LAZY.get() {
+                z.seed(&base);
+            }
             self.watch(base.event_id);
             *self.live.write().unwrap() = Some(Live::new(base));
         }
@@ -815,7 +861,7 @@ fn rescan_unskipped(shared: &Shared) {
 }
 
 /// Is `path` `dir` or inside it?
-fn under(path: &[u8], dir: &[u8]) -> bool {
+pub(crate) fn under(path: &[u8], dir: &[u8]) -> bool {
     path.starts_with(dir) && (path.len() == dir.len() || path[dir.len()] == b'/')
 }
 
@@ -1098,6 +1144,10 @@ fn compact(shared: &Shared) {
     let idx = if saved.is_ok() { Index::load(&path).unwrap_or(idx) } else { idx };
     let n = idx.n;
     *shared.live.write().unwrap() = Some(Live::new(idx));
+    // Rare enough to afford the lstats: forget cache dirs whose tag is gone.
+    if let Some(l) = walk::LAZY.get() {
+        l.prune();
+    }
     release_memory();
     log(format!("compacted to {n} entries in {:.2?}", t.elapsed()));
 }
@@ -1170,7 +1220,8 @@ impl Pace {
     /// Hold back the folders of `dirs` that ran too far ahead; add the held
     /// ones now free.
     fn sort(&mut self, dirs: &mut HashMap<Vec<u8>, (bool, u64)>, now: Instant) {
-        let early: Vec<Vec<u8>> = dirs.keys().filter(|d| !self.free(d, now)).cloned().collect();
+        // (A restoration's id 0 is never held: its record goes with the save it asks for.)
+        let early: Vec<Vec<u8>> = dirs.iter().filter(|&(d, &(_, id))| id != 0 && !self.free(d, now)).map(|(d, _)| d.clone()).collect();
         for d in early {
             let (r, id) = dirs.remove(&d).unwrap();
             let h = self.held.entry(d).or_insert((r, id));
@@ -1206,20 +1257,133 @@ impl Pace {
     }
 }
 
+/// A lazy unit's pending changes flush once quiet for this long, or once
+/// this old under churn that never quiets; past this many folders in one
+/// unit the unit is rescanned whole.
+const LAZY_QUIET: Duration = Duration::from_secs(5);
+const LAZY_MAX: Duration = Duration::from_secs(60);
+const LAZY_COLLAPSE: usize = 2048;
+
+/// A lazy unit's pending changes.
+#[derive(Default)]
+struct LazyPending {
+    /// Folders to relist, each with its recursive flag.
+    dirs: HashMap<Vec<u8>, bool>,
+    /// Too many folders pending: rescan the whole unit instead.
+    whole: bool,
+    /// When the unit's first pending event arrived (its Instant and wall
+    /// time), the latest's, and the lowest event id seen.
+    first: Option<(Instant, u32)>,
+    last: Option<Instant>,
+    min_id: u64,
+}
+
+/// Churn folders' pending changes, by lazy unit.
+#[derive(Default)]
+struct Lazy {
+    units: HashMap<Vec<u8>, LazyPending>,
+}
+
+impl Lazy {
+    fn add(&mut self, unit: &[u8], dir: Vec<u8>, recursive: bool, id: u64, now: Instant, wall: u32) {
+        let p = self.units.entry(unit.to_vec()).or_default();
+        // (The wall time only goes back: a replayed change may be older than
+        // what the unit already holds. The age bound counts from its first arrival.)
+        let first = p.first.get_or_insert((now, wall));
+        first.1 = first.1.min(wall);
+        p.last = Some(now);
+        p.min_id = if p.min_id == 0 { id } else { p.min_id.min(id) };
+        if !p.whole {
+            *p.dirs.entry(dir).or_default() |= recursive;
+            if p.dirs.len() > LAZY_COLLAPSE {
+                p.whole = true;
+                p.dirs.clear();
+            }
+        }
+    }
+
+    /// (Folder, recursive) pairs due at `now`, draining their units.
+    fn due(&mut self, now: Instant) -> Vec<(Vec<u8>, bool)> {
+        let due = |p: &LazyPending| {
+            now.saturating_duration_since(p.last.unwrap()) >= LAZY_QUIET || now.saturating_duration_since(p.first.unwrap().0) >= LAZY_MAX
+        };
+        let mut out = Vec::new();
+        for (u, p) in self.units.iter().filter(|(_, p)| due(p)) {
+            if p.whole {
+                out.push((u.clone(), true));
+            } else {
+                out.extend(p.dirs.iter().map(|(d, &r)| (d.clone(), r)));
+            }
+        }
+        out.sort();
+        self.units.retain(|_, p| !due(p));
+        out
+    }
+
+    /// When the soonest unit is due, if any are pending.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.units
+            .values()
+            .map(|p| {
+                LAZY_QUIET
+                    .saturating_sub(now.saturating_duration_since(p.last.unwrap()))
+                    .min(LAZY_MAX.saturating_sub(now.saturating_duration_since(p.first.unwrap().0)))
+            })
+            .min()
+    }
+
+    /// Event ids from this one on are not all applied yet.
+    fn floor(&self) -> u64 {
+        self.units.values().map(|p| p.min_id).min().unwrap_or(u64::MAX)
+    }
+
+    /// The wall time of the oldest pending lazy event: `synced_at` caps
+    /// there rather than freezing while a unit churns on.
+    fn earliest_wall(&self) -> Option<u32> {
+        self.units.values().filter_map(|p| p.first).map(|(_, w)| w).min()
+    }
+}
+
 fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
     let mut last_save = Instant::now();
     let mut last_follow = Instant::now();
-    // As FSEvents reports it: real (a temp dir's /var is /private/var).
-    let real = shared.dir.canonicalize().unwrap_or_else(|_| shared.dir.clone());
-    let ours = real.as_os_str().as_bytes();
+    let ours = shared.ours.as_slice();
     // Events fseventsd dropped before we read them: (replay from, last drop).
     let mut gap: Option<(u64, Instant)> = None;
     // Replays in a row that dropped again; the third falls back to a relist.
     let mut replays = 0;
+    // A relist due inside RELIST_COOLDOWN, as (why, root flags).
+    let mut relist_due: Option<(&'static str, u32)> = None;
+    let mut last_relist: Option<Instant> = None;
+    // The last batch's pending count and base size, for the wait below.
+    let (mut pending, mut n_base) = (0usize, 0usize);
+    // When the apply loop last received a non-empty event batch.
+    let mut last_events = Instant::now();
+    // The highest event id ever seen: the watermark may rise to it once
+    // nothing is pending, even on wakes that applied nothing new.
+    let mut seen_max = 0u64;
+    // The stream the events above came from.
+    let mut stream = shared.streams.load(Ordering::Relaxed);
     let mut pace = Pace::default();
+    // Churn folders' pending changes, batched by lazy unit.
+    let mut lazy = Lazy::default();
     loop {
-        let wait = if gap.is_some() { Duration::from_millis(250) } else { Duration::from_secs(60) };
-        let wait = pace.wait(Instant::now()).map_or(wait, |w| w.min(wait));
+        let mut wait = if gap.is_some() && relist_due.is_none() { Duration::from_millis(250) } else { Duration::from_secs(60) };
+        if let Some(w) = pace.wait(Instant::now()) {
+            wait = wait.min(w);
+        }
+        // Wake when the compaction quiet window closes while enough is
+        // pending, when a deferred relist's cooldown ends (now, if it
+        // already has), and when the earliest lazy unit is due.
+        if pending > compact_soft(n_base) {
+            wait = wait.min(COMPACT_QUIET.saturating_sub(last_events.elapsed()));
+        }
+        if relist_due.is_some() {
+            wait = wait.min(relist_in(last_relist, Instant::now()).unwrap_or(Duration::ZERO));
+        }
+        if let Some(w) = lazy.wait(Instant::now()) {
+            wait = wait.min(w);
+        }
         let mut events = match rx.recv_timeout(wait) {
             Ok(b) => b,
             Err(RecvTimeoutError::Timeout) => Vec::new(),
@@ -1227,6 +1391,14 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
         };
         events.extend(rx.try_iter().flatten());
         maintenance::run(shared);
+        // A stream replaced from outside (a follower reloading its owner's
+        // save) replays from its own start into a snapshot that holds none
+        // of what was seen before: seen_max and a gap restart from there.
+        let current = shared.streams.load(Ordering::Relaxed);
+        if current != stream {
+            let since = shared.since.load(Ordering::Relaxed);
+            (stream, seen_max, gap) = (current, since, gap.map(|(_, at)| (since, at)));
+        }
         // Keep the last applied event id while paused. Enabling automatic
         // updates starts a history replay, including changes made meanwhile.
         if !shared.automatic.load(Ordering::Acquire) {
@@ -1234,15 +1406,20 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
             pace = Pace::default();
             gap = None;
             replays = 0;
+            relist_due = None;
+            lazy = Lazy::default();
         }
         // The owner wrote the index files: a follower picks that up now
         // rather than at its next periodic check.
         let owner_wrote = events.iter().any(|e| under(&e.path, ours));
         let (mut rebuild, mut root_flags, had_events) = (false, 0, !events.is_empty());
-        let (mut dirs, mut max_id): (HashMap<Vec<u8>, (bool, u64)>, u64) = (HashMap::new(), 0);
         if had_events {
-            let mut last_good = shared.live.read().unwrap().as_ref().map_or(0, |l| l.event_id);
-            let current = shared.streams.load(Ordering::Relaxed);
+            last_events = Instant::now();
+        }
+        let mut dirs: HashMap<Vec<u8>, (bool, u64)> = HashMap::new();
+        if had_events {
+            let (evt, wall) = (Instant::now(), crate::query::now_secs());
+            let (mut last_good, synced) = shared.live.read().unwrap().as_ref().map_or((0, 0), |l| (l.event_id, l.synced_at));
             for e in events {
                 if e.path == b"/" && e.flags & MUST_SCAN_SUBDIRS != 0 {
                     // fseventsd still logged what it dropped for us (a kernel
@@ -1258,26 +1435,51 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
                         continue;
                     }
                     root_flags |= e.flags;
+                    // Recovered by a relist that may wait out RELIST_COOLDOWN:
+                    // hold the watermark at the last safe id until it has run.
+                    gap = Some((gap.map_or(last_good, |(g, _)| g.min(last_good)), Instant::now()));
                 }
-                max_id = max_id.max(e.id);
-                if gap.is_none() {
-                    last_good = last_good.max(e.id);
+                // (A replaced stream's stragglers are applied, but the
+                // replay hasn't delivered what lies between.)
+                if e.stream == current {
+                    seen_max = seen_max.max(e.id);
+                    if gap.is_none() {
+                        last_good = last_good.max(e.id);
+                    }
                 }
                 if e.flags & HISTORY_DONE != 0 {
-                    log("replay done");
-                    shared.replaying.store(false, Ordering::Relaxed);
-                    if gap.is_none() {
-                        replays = 0;
+                    // (As above: an earlier stream's marker says nothing of this one's replay.)
+                    if e.stream == current {
+                        log("replay done");
+                        shared.replaying.store(false, Ordering::Relaxed);
+                        if gap.is_none() {
+                            replays = 0;
+                        }
                     }
                     continue;
                 }
-                let d = dirs.entry(crate::live::normalize(&e.path)).or_insert((false, e.id));
+                let d = crate::live::normalize(&e.path);
+                // A lazy folder's changes batch under its unit instead of
+                // listing now; Pace is for prompt paths only. (Not a
+                // restoration's id 0: its record goes with the save it asks for.)
+                if e.id != 0
+                    && let Some(u) = walk::LAZY.get().and_then(|l| l.unit(&d))
+                {
+                    let unit = d[..u].to_vec();
+                    // A replayed event happened any time since the save: it
+                    // counts from the last sync, not from its arrival.
+                    let wall = if shared.replaying.load(Ordering::Relaxed) { synced } else { wall };
+                    lazy.add(&unit, d, e.flags & MUST_SCAN_SUBDIRS != 0, e.id, evt, wall);
+                    continue;
+                }
+                let d = dirs.entry(d).or_insert((false, e.id));
                 *d = (d.0 | (e.flags & MUST_SCAN_SUBDIRS != 0), d.1.min(e.id));
             }
         }
         let now = Instant::now();
         pace.sort(&mut dirs, now);
-        if !dirs.is_empty() {
+        let had_dirs = !dirs.is_empty();
+        if had_dirs {
             // The folders listed now (a held one is told when it is due).
             let hooks = shared.on_change.read().unwrap();
             if !hooks.is_empty() {
@@ -1309,34 +1511,84 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
                     }
                 }
                 // With a gap, everything is applied only up to its start;
-                // with folders held back, only up to their first event.
-                live.event_id = match gap {
-                    Some((from, _)) => live.event_id.min(from),
-                    None => live.event_id.max(max_id.min(pace.floor().saturating_sub(1))),
-                };
+                // with folders held back or lazy changes pending, only up
+                // to their first event.
+                live.event_id = advance(live.event_id, seen_max, pace.floor().min(lazy.floor()), gap.map(|(from, _)| from));
                 trees.append(&mut live.trees);
             }
             let (rec, flat): (Vec<_>, Vec<_>) = dirs.into_iter().partition(|(_, (r, _))| *r);
             trees.extend(rec.into_iter().map(|(p, _)| p));
             let _ = shared.content_tx.send((flat.into_iter().map(|(p, _)| p).collect(), trees));
         }
-        let replay = gap.filter(|(_, at)| at.elapsed() >= REPLAY_QUIET).map(|(from, _)| from);
-        if rebuild || (replay.is_some() && replays >= 3) {
+        // A lazy unit flushes once quiet (or once too old): its folders go
+        // through the same fetch-under-read-lock, apply-under-write-lock
+        // path prompt ones do — minus Pace.
+        let due = lazy.due(now);
+        if !due.is_empty() {
+            let hooks = shared.on_change.read().unwrap();
+            if !hooks.is_empty() {
+                let changed: Vec<(&[u8], bool)> = due.iter().map(|(p, r)| (p.as_slice(), *r)).collect();
+                hooks.iter().for_each(|f| f(&changed));
+            }
+            drop(hooks);
+            let mut trees = Vec::new();
+            let fetched: Vec<_> = {
+                let g = shared.live.read().unwrap();
+                let live = g.as_ref().unwrap();
+                due.iter().map(|(p, r)| live.fetch(p, *r)).collect()
+            };
+            {
+                let mut g = shared.live.write().unwrap();
+                let live = g.as_mut().unwrap();
+                for f in fetched {
+                    if let Applied::Rebuild = live.apply(f) {
+                        rebuild = true;
+                    }
+                }
+                live.event_id = advance(live.event_id, seen_max, pace.floor().min(lazy.floor()), gap.map(|(from, _)| from));
+                trees.append(&mut live.trees);
+            }
+            let (rec, flat): (Vec<_>, Vec<_>) = due.into_iter().partition(|(_, r)| *r);
+            trees.extend(rec.into_iter().map(|(p, _)| p));
+            let _ = shared.content_tx.send((flat.into_iter().map(|(p, _)| p).collect(), trees));
+        } else if !had_dirs {
+            // A wake that applied nothing — the floor may still have
+            // risen: the watermark catches up to what arrived.
+            let mut g = shared.live.write().unwrap();
+            let live = g.as_mut().unwrap();
+            live.event_id = advance(live.event_id, seen_max, pace.floor().min(lazy.floor()), gap.map(|(from, _)| from));
+        }
+        let replay = gap.filter(|(_, at)| at.elapsed() >= replay_delay(replays)).map(|(from, _)| from);
+        if rebuild || (replay.is_some() && replays >= 3) && relist_due.is_none() {
             let why = match root_flags {
                 f if f & KERNEL_DROPPED != 0 => "kernel dropped events",
                 0 => "events dropped again while replaying",
                 _ => "history unavailable",
             };
-            relist_changed(shared, why, root_flags);
-            (gap, replays) = (None, 0);
+            // A relist due inside the cooldown waits it out: the gap stays
+            // (events before it are not all applied), and one relist runs
+            // when the window ends instead of a relist per burst.
+            relist_due = Some((why, root_flags));
+        }
+        if let Some((why, flags)) = relist_due {
+            if relist_in(last_relist, Instant::now()).is_none() {
+                relist_changed(shared, why, flags);
+                (gap, replays, relist_due, last_relist) = (None, 0, None, Some(Instant::now()));
+            }
         } else if let Some(from) = replay {
             log(format!("FSEvents dropped events before we read them: replaying from {from}"));
             shared.watch(from);
+            // Ids past `from` arrive again from the replay: the watermark
+            // mustn't run ahead of them on what was seen before the drop.
+            seen_max = from;
             (gap, replays) = (None, replays + 1);
         } else if had_events && gap.is_none() && pace.held.is_empty() && !shared.replaying.load(Ordering::Relaxed) {
             // Everything up to this batch is applied (a change's event can
-            // trail it by the stream latency; relisting keeps a margin).
-            shared.live.write().unwrap().as_mut().unwrap().synced_at = crate::query::now_secs();
+            // trail it by the stream latency; relisting keeps a margin) —
+            // except pending lazy changes, so cap at the oldest one's
+            // arrival rather than freezing while a unit churns on.
+            let wall = crate::query::now_secs();
+            shared.live.write().unwrap().as_mut().unwrap().synced_at = lazy.earliest_wall().map_or(wall, |w| wall.min(w));
         }
         if let Some(l) = shared.live.read().unwrap().as_ref() {
             l.names_cache.trim_if_idle(Duration::from_secs(60));
@@ -1346,9 +1598,12 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
         }
         if !shared.owner() && (owner_wrote || last_follow.elapsed() > FOLLOW_EVERY) {
             last_follow = Instant::now();
-            if !try_upgrade(shared) {
-                shared.follow();
+            if try_upgrade(shared) {
+                // (Its restoration events are queued, not applied: a save now
+                // would clear their record. The next pass receives them first.)
+                continue;
             }
+            shared.follow();
         }
         if !shared.owner() {
             continue;
@@ -1359,17 +1614,55 @@ fn apply_loop(shared: &Arc<Shared>, rx: Receiver<Vec<fsevents::Event>>) {
             shared.save_requested.store(false, Ordering::Relaxed);
             continue;
         }
-        let (pending, stale) = {
+        let stale;
+        {
             let g = shared.live.read().unwrap();
             let live = g.as_ref().unwrap();
-            (live.over.len() + live.dead_count, live.event_id != live.base.event_id)
+            (pending, n_base) = (live.over.len() + live.dead_count, live.base.n);
+            stale = live.event_id != live.base.event_id;
         };
         let asked = shared.save_requested.swap(false, Ordering::Relaxed);
-        if asked || pending > COMPACT_PENDING || (stale && last_save.elapsed() > COMPACT_EVERY) {
+        if should_compact(pending, n_base, last_events.elapsed(), stale.then(|| last_save.elapsed()), asked) {
             compact(shared);
             last_save = Instant::now();
         }
     }
+}
+
+/// The watermark to stamp: never past an unflushed event (`floor`), never
+/// past a gap's start, and never backwards.
+fn advance(cur: u64, seen_max: u64, floor: u64, gap: Option<u64>) -> u64 {
+    gap.map_or(cur.max(seen_max.min(floor.saturating_sub(1))), |from| cur.min(from))
+}
+
+/// The overlay size past which compaction waits only for quiet: it grows
+/// with the base, up to half of COMPACT_HARD.
+fn compact_soft(n_base: usize) -> usize {
+    COMPACT_PENDING.max(n_base / 8).min(COMPACT_HARD / 2)
+}
+
+/// Whether to fold the overlay into the base now: always when asked; past
+/// the hard bound even mid-churn; past the soft one once the disk has been
+/// quiet for COMPACT_QUIET; or with unsaved changes twice a day, again once
+/// quiet. (`stale_for`: how long the last save is, when changes are
+/// unsaved.)
+fn should_compact(pending: usize, n_base: usize, quiet_for: Duration, stale_for: Option<Duration>, asked: bool) -> bool {
+    asked
+        || pending > COMPACT_HARD
+        || (pending > compact_soft(n_base) && quiet_for >= COMPACT_QUIET)
+        || (stale_for.is_some_and(|s| s >= COMPACT_EVERY) && quiet_for >= COMPACT_QUIET)
+}
+
+/// How long a replay after `replays` failed ones waits for quiet first,
+/// doubling each time (2, 4, 8, ... capped at a minute).
+fn replay_delay(replays: u32) -> Duration {
+    REPLAY_QUIET.saturating_mul(1 << replays.min(5)).min(REPLAY_MAX)
+}
+
+/// How long until a relist may run again; None: it may now.
+fn relist_in(last: Option<Instant>, now: Instant) -> Option<Duration> {
+    let left = RELIST_COOLDOWN.saturating_sub(now.saturating_duration_since(last?));
+    (left > Duration::ZERO).then_some(left)
 }
 
 /// Default data dir: `~/Library/Application Support/FSearch`.
@@ -1411,5 +1704,389 @@ mod tests {
     fn skip_entries() {
         follower("skip", "/h");
         assert!(walk::blocked(b"/nonexistent-fsearch-skip/x") && !walk::blocked(b"/usr"));
+    }
+
+    /// A unit pending since today that yesterday's replayed change lands in
+    /// goes back to yesterday's wall time; a later live change doesn't undo
+    /// it.
+    #[test]
+    fn lazy_wall_only_goes_back() {
+        let (t0, sec) = (Instant::now(), Duration::from_secs);
+        let mut l = Lazy::default();
+        l.add(b"/u", b"/u/a".to_vec(), false, 10, t0, 2000);
+        l.add(b"/u", b"/u/b".to_vec(), false, 5, t0 + sec(1), 1000);
+        l.add(b"/u", b"/u/c".to_vec(), false, 11, t0 + sec(2), 3000);
+        assert_eq!(l.earliest_wall(), Some(1000));
+    }
+
+    /// Compaction: always when asked, past the hard bound even mid-churn,
+    /// past the soft one only once quiet, and twice a day for unsaved
+    /// changes — also only once quiet.
+    #[test]
+    fn compact_decides() {
+        assert!(should_compact(0, 0, Duration::ZERO, None, true));
+        assert!(should_compact(COMPACT_HARD + 1, 0, Duration::ZERO, None, false));
+        assert!(!should_compact(COMPACT_PENDING + 1, 0, Duration::ZERO, None, false));
+        assert!(should_compact(COMPACT_PENDING + 1, 0, COMPACT_QUIET, None, false));
+        // The soft bound grows with the base: under it for a 1M-entry index
+        // even when quiet.
+        assert!(!should_compact(COMPACT_PENDING + 1, 1_000_000, COMPACT_QUIET, None, false));
+        assert!(should_compact(1, 0, COMPACT_QUIET, Some(COMPACT_EVERY), false));
+        assert!(!should_compact(1, 0, COMPACT_QUIET, Some(Duration::from_secs(60)), false));
+        assert!(!should_compact(1, 0, Duration::ZERO, Some(COMPACT_EVERY), false));
+        assert!(!should_compact(1, 0, COMPACT_QUIET, None, false));
+    }
+
+    /// An overlay entry costs ~190 bytes and two copies of its path (about
+    /// 400 B at 100 bytes of path), so no base, however big, may let more
+    /// than COMPACT_HARD of them pile up mid-churn, nor wait for quiet
+    /// past half of it.
+    #[test]
+    fn compact_bounds_are_absolute() {
+        let big = 9_300_000;
+        assert!(should_compact(COMPACT_HARD + 1, big, Duration::ZERO, None, false));
+        assert!(!should_compact(COMPACT_HARD / 2 + 1, big, Duration::ZERO, None, false));
+        assert!(should_compact(COMPACT_HARD / 2 + 1, big, COMPACT_QUIET, None, false));
+        assert!(!should_compact(COMPACT_HARD / 2, big, COMPACT_QUIET, None, false));
+        // A smaller base still tolerates a smaller overlay: 1M entries, 125k.
+        assert!(!should_compact(125_000, 1_000_000, COMPACT_QUIET, None, false));
+        assert!(should_compact(125_001, 1_000_000, COMPACT_QUIET, None, false));
+    }
+
+    /// Replay backoff doubles and caps; a relist inside its cooldown tells
+    /// the caller how long is left.
+    #[test]
+    fn backoff_and_cooldown() {
+        assert_eq!(replay_delay(0), Duration::from_secs(2));
+        assert_eq!(replay_delay(1), Duration::from_secs(4));
+        assert_eq!(replay_delay(3), Duration::from_secs(16));
+        assert_eq!(replay_delay(5), REPLAY_MAX);
+        assert_eq!(replay_delay(9), REPLAY_MAX);
+        let t = Instant::now();
+        assert!(relist_in(None, t).is_none());
+        assert_eq!(relist_in(Some(t), t), Some(RELIST_COOLDOWN));
+        assert_eq!(relist_in(Some(t), t + Duration::from_secs(60)), Some(Duration::from_secs(240)));
+        assert_eq!(relist_in(Some(t), t + RELIST_COOLDOWN), None);
+    }
+
+    /// The watermark: reaches seen_max once nothing is pending, stays
+    /// under a pending unit's floor and a gap's start, never backwards.
+    #[test]
+    fn advance_caps() {
+        assert_eq!(advance(5, 100, u64::MAX, None), 100);
+        // A pending lazy unit holds it under that unit's first event.
+        assert_eq!(advance(5, 100, 50, None), 49);
+        // A gap floors it at the gap's start; never backwards either way.
+        assert_eq!(advance(90, 30, u64::MAX, Some(40)), 40);
+        assert_eq!(advance(90, 30, u64::MAX, None), 90);
+        // floor of 0 (an id at 0) leaves no room to advance at all.
+        assert_eq!(advance(0, 100, 0, None), 0);
+    }
+
+    /// A lazy unit flushes once quiet or once too old, collapses past
+    /// LAZY_COLLAPSE folders, and keeps the loop's event floor honest.
+    #[test]
+    fn lazy_flushes() {
+        let t0 = Instant::now();
+        let mut l = Lazy::default();
+        l.add(b"/u", b"/u/a".to_vec(), false, 10, t0, 100);
+        l.add(b"/u", b"/u/b".to_vec(), true, 8, t0 + Duration::from_millis(50), 100);
+        l.add(b"/v", b"/v".to_vec(), false, 5, t0, 90);
+        assert_eq!(l.floor(), 5);
+        assert_eq!(l.earliest_wall(), Some(90));
+        assert!(l.due(t0 + Duration::from_secs(1)).is_empty());
+        // /v quieted; /u is still fresh.
+        assert_eq!(l.due(t0 + LAZY_QUIET), vec![(b"/v".to_vec(), false)]);
+        assert_eq!(l.floor(), 8);
+        // /u keeps churning, an event a second, so it is never quiet: it
+        // flushes once LAZY_MAX old all the same, not before.
+        let sec = Duration::from_secs;
+        for s in 5..LAZY_MAX.as_secs() {
+            l.add(b"/u", b"/u/c".to_vec(), false, 100 + s, t0 + sec(s), 100);
+            assert!(l.due(t0 + sec(s)).is_empty(), "flushed at {s} s");
+        }
+        assert_eq!(l.wait(t0 + sec(58)), Some(sec(2)));
+        assert_eq!(l.due(t0 + LAZY_MAX), vec![(b"/u/a".to_vec(), false), (b"/u/b".to_vec(), true), (b"/u/c".to_vec(), false)]);
+        assert_eq!(l.floor(), u64::MAX);
+        assert!(l.earliest_wall().is_none());
+        // Past LAZY_COLLAPSE folders, the unit is rescanned whole.
+        let mut l = Lazy::default();
+        for i in 0..=LAZY_COLLAPSE {
+            l.add(b"/u", format!("/u/d{i}").into_bytes(), false, i as u64 + 1, t0, 100);
+        }
+        assert_eq!(l.due(t0 + LAZY_QUIET), vec![(b"/u".to_vec(), true)]);
+    }
+
+    /// An owner over `idx`, for driving the apply loop without a stream
+    /// (nothing here calls `watch`).
+    fn owner(d: &Path, idx: Index) -> (Arc<Shared>, Receiver<Vec<fsevents::Event>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ctx, crx) = std::sync::mpsc::channel();
+        let shared = Arc::new(Shared {
+            live: RwLock::new(Some(Live::new(idx))),
+            loading: (Mutex::new(false), Condvar::new()),
+            content: RwLock::new(Content::open_shared(d.join("content"))),
+            home: "/h".into(),
+            dir: d.to_path_buf(),
+            wake: tx,
+            save_requested: AtomicBool::new(false),
+            content_tx: ctx,
+            content_rx: Mutex::new(Some(crx)),
+            content_pending: AtomicUsize::new(0),
+            dirty: Default::default(),
+            owner: AtomicBool::new(true),
+            lock: std::fs::File::create(d.join("daemon.lock")).unwrap(),
+            stream: Mutex::new(None),
+            streams: Default::default(),
+            since: AtomicU64::new(0),
+            ours: d.as_os_str().as_bytes().to_vec(),
+            replaying: AtomicBool::new(false),
+            content_seen: Mutex::new(None),
+            early: Mutex::new(Vec::new()),
+            content_ready: AtomicBool::new(true),
+            content_early: Mutex::new(Vec::new()),
+            on_change: RwLock::new(Vec::new()),
+        });
+        (shared, rx)
+    }
+
+    /// A root drop whose relist waits out RELIST_COOLDOWN must not let a
+    /// save stamp the watermark past it: a restart would replay from after
+    /// the lost changes, and the relist, only in memory, would be gone.
+    #[test]
+    fn deferred_relist_holds_the_watermark() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("fsearch-relist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // At event 100, with a `synced_at` far ahead: a relist finds nothing
+        // changed and lists nothing (a real one would crawl the disk).
+        let (s, rx) = owner(&d, Index::build(vec![Listing::default()], 100, u32::MAX, b"/h"));
+        let looping = s.clone();
+        std::thread::spawn(move || apply_loop(&looping, rx));
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !done() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(done(), "timed out waiting for {what}");
+        };
+        let event_id = || s.live.read().unwrap().as_ref().unwrap().event_id;
+        let kernel_drop = |id| fsevents::Event { path: b"/".to_vec(), flags: MUST_SCAN_SUBDIRS | KERNEL_DROPPED, id, stream: 0 };
+        // The first drop is relisted at once, which starts the cooldown, and
+        // the watermark then catches up to it.
+        s.wake.send(vec![kernel_drop(150)]).unwrap();
+        wait("the first relist", &|| s.live.read().unwrap().as_ref().unwrap().synced_at != u32::MAX);
+        s.wake.send(Vec::new()).unwrap();
+        wait("the watermark to catch up", &|| event_id() == 150);
+        // The second waits the cooldown out. Once the loop has it in hand,
+        // a save is asked for.
+        let (seen, loop_has_it) = std::sync::mpsc::channel();
+        s.on_change.write().unwrap().push(Box::new(move |_| {
+            let _ = seen.send(());
+        }));
+        s.wake.send(vec![kernel_drop(200)]).unwrap();
+        loop_has_it.recv_timeout(Duration::from_secs(10)).unwrap();
+        s.save_requested.store(true, Ordering::Relaxed);
+        s.wake.send(Vec::new()).unwrap();
+        let path = d.join("index.bin");
+        wait("the save", &|| Index::saved_event_id(&path).is_some());
+        let saved = Index::saved_event_id(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(saved < 200, "saved watermark {saved} is past the kernel drop at 200 whose relist is still pending");
+    }
+    /// The folders above `path`, as listings of an index that holds nothing
+    /// else.
+    fn above(path: &Path) -> Vec<Listing> {
+        let comps: Vec<&[u8]> = path.as_os_str().as_bytes().split(|&b| b == b'/').filter(|c| !c.is_empty()).collect();
+        let dir = |i: usize, c: &[u8]| {
+            let e = RawEnt { name_off: 0, name_len: c.len() as u16, kind: KIND_DIR, size: 0, mtime: 0, child: i as u32 + 1 };
+            Listing { id: i as u32, names: c.to_vec(), ents: vec![e] }
+        };
+        let mut ls: Vec<Listing> = comps.iter().enumerate().map(|(i, c)| dir(i, c)).collect();
+        ls.push(Listing { id: comps.len() as u32, ..Default::default() });
+        ls
+    }
+
+    /// A folder the saved index lacked is restored when access is granted:
+    /// listed at once, even under a lazy name. Deferred in a lazy unit, the
+    /// save it asks for would clear its record (the skipped file) while
+    /// the restoration still waits, and a restart would lose both.
+    #[test]
+    fn restoration_is_not_deferred() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("fsearch-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let folder = d.join("node_modules");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("f.txt"), "x").unwrap();
+        std::fs::write(d.join(SKIPPED), [folder.as_os_str().as_bytes(), b"\n"].concat()).unwrap();
+        // (Per-process, like the engine tests' own: the same config.)
+        let _ = walk::LAZY.set(walk::LazyDirs::build(b"/h", false));
+        assert!(walk::LAZY.get().is_some_and(|l| l.unit(folder.as_os_str().as_bytes()).is_some()));
+        let (s, rx) = owner(&d, Index::build(above(&d), 100, 0, b"/h"));
+        rescan_unskipped(&s);
+        let looping = s.clone();
+        std::thread::spawn(move || apply_loop(&looping, rx));
+        let path = d.join("index.bin");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Index::saved_event_id(&path).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = Index::load(&path).expect("saved");
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(saved.lookup(folder.as_os_str().as_bytes()).is_some(), "saved without the folder it was asked for after restoring");
+        assert!(saved.lookup(folder.join("f.txt").as_os_str().as_bytes()).is_some(), "saved without the files in it");
+    }
+
+    /// Yesterday's changes replayed into a lazy unit, the replay done, a
+    /// save before the unit flushes: they are not applied yet, so the saved
+    /// `synced_at` can't have moved to today, or a relist after lost history
+    /// would look only since then.
+    #[test]
+    fn replayed_lazy_events_hold_synced_at() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("fsearch-replayed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let _ = walk::LAZY.set(walk::LazyDirs::build(b"/h", false));
+        let (event, history_done) = (d.join("node_modules/pkg"), b"/".to_vec());
+        assert!(walk::LAZY.get().is_some_and(|l| l.unit(event.as_os_str().as_bytes()).is_some()));
+        let yesterday = crate::query::now_secs() - 86_400;
+        let (s, rx) = owner(&d, Index::build(above(&d), 100, yesterday, b"/h"));
+        s.replaying.store(true, Ordering::Relaxed);
+        s.save_requested.store(true, Ordering::Relaxed);
+        s.wake
+            .send(vec![
+                fsevents::Event { path: event.as_os_str().as_bytes().to_vec(), flags: 0, id: 150, stream: 0 },
+                fsevents::Event { path: history_done, flags: HISTORY_DONE, id: 151, stream: 0 },
+            ])
+            .unwrap();
+        let looping = s.clone();
+        std::thread::spawn(move || apply_loop(&looping, rx));
+        let path = d.join("index.bin");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Index::saved_event_id(&path).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = Index::load(&path).expect("saved");
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(saved.synced_at <= yesterday, "saved synced_at {} is past the unflushed changes replayed from {yesterday}", saved.synced_at);
+    }
+    /// A follower that reloads its owner's older snapshot starts a stream
+    /// replaying from the snapshot's id: the watermark may not run ahead to
+    /// what the old stream had seen, nor to a straggler of it still queued,
+    /// before the replay has delivered those events into the new snapshot.
+    #[test]
+    fn reloaded_snapshot_does_not_inherit_the_old_watermark() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("fsearch-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (s, rx) = owner(&d, Index::build(above(&d), 100, 0, b"/h"));
+        let looping = s.clone();
+        std::thread::spawn(move || apply_loop(&looping, rx));
+        // (Folders that aren't there, and not lazy: /private/var, where a
+        // temp dir sits, is.)
+        let change =
+            |name: &str, id, stream| fsevents::Event { path: format!("/nonexistent-fsearch-reload/{name}").into_bytes(), flags: 0, id, stream };
+        // The old stream delivers up to event 1000.
+        s.wake.send(vec![change("a", 1000, 0)]).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while s.live.read().unwrap().as_ref().unwrap().event_id != 1000 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(s.live.read().unwrap().as_ref().unwrap().event_id, 1000);
+        // The owner's save at 500 replaces the snapshot, and a new stream
+        // replays from there: its first event is 501, and a straggler of the
+        // old stream (900) is still queued.
+        *s.live.write().unwrap() = Some(Live::new(Index::build(above(&d), 500, 0, b"/h")));
+        s.since.store(500, Ordering::Relaxed);
+        s.streams.fetch_add(1, Ordering::Relaxed);
+        let (seen, loop_has_it) = std::sync::mpsc::channel();
+        s.on_change.write().unwrap().push(Box::new(move |_| {
+            let _ = seen.send(());
+        }));
+        s.wake.send(vec![change("b", 900, 0), change("c", 501, 1)]).unwrap();
+        loop_has_it.recv_timeout(Duration::from_secs(10)).unwrap();
+        s.save_requested.store(true, Ordering::Relaxed);
+        s.wake.send(Vec::new()).unwrap();
+        let path = d.join("index.bin");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Index::saved_event_id(&path).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = Index::saved_event_id(&path).expect("saved");
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(saved, 501, "saved watermark is past what the new stream has replayed");
+    }
+    /// A replaced stream's HISTORY_DONE, still queued, says nothing of the
+    /// new stream's replay: it may not end it, or `synced_at` moves to now
+    /// while the replay still owes older changes.
+    #[test]
+    fn stale_history_done_leaves_the_replay_going() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("fsearch-stale-done-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let yesterday = crate::query::now_secs() - 86_400;
+        let (s, rx) = owner(&d, Index::build(above(&d), 500, yesterday, b"/h"));
+        // The new stream (1) replays from 500; the old one (0) is gone.
+        s.streams.store(1, Ordering::Relaxed);
+        s.since.store(500, Ordering::Relaxed);
+        s.replaying.store(true, Ordering::Relaxed);
+        s.save_requested.store(true, Ordering::Relaxed);
+        let event = |path: &[u8], flags, id, stream| fsevents::Event { path: path.to_vec(), flags, id, stream };
+        s.wake.send(vec![event(b"/", HISTORY_DONE, 900, 0), event(b"/nonexistent-fsearch-history/a", 0, 501, 1)]).unwrap();
+        let looping = s.clone();
+        std::thread::spawn(move || apply_loop(&looping, rx));
+        let path = d.join("index.bin");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Index::saved_event_id(&path).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = Index::load(&path).expect("saved");
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(s.replaying.load(Ordering::Relaxed), "an old stream's marker ended the new replay");
+        assert!(saved.synced_at <= yesterday, "saved synced_at {} moved on while the replay is still going", saved.synced_at);
+    }
+    /// A restoration (event id 0) is listed at once even in a folder listed
+    /// a lot lately: held back, its record would go with the save it asks for.
+    #[test]
+    fn restoration_is_never_paced() {
+        let now = Instant::now();
+        let mut pace = Pace::default();
+        pace.listed(b"/f", Duration::from_secs(1), now);
+        let mut dirs = HashMap::from([(b"/f".to_vec(), (false, 7))]);
+        pace.sort(&mut dirs, now);
+        assert!(dirs.is_empty() && pace.held.len() == 1, "an ordinary event is held");
+        let mut dirs = HashMap::from([(b"/g".to_vec(), (true, 0))]);
+        pace.listed(b"/g", Duration::from_secs(1), now);
+        pace.sort(&mut dirs, now);
+        assert!(dirs.contains_key(b"/g".as_slice()) && pace.held.len() == 1, "a restoration is listed");
+    }
+
+    /// A follower that takes over restores the folders the saved index
+    /// lacked: queued events, so the save it asks for must wait until they
+    /// are applied, or its record (the skipped file) goes without them.
+    #[test]
+    fn takeover_applies_the_restoration_before_it_saves() {
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("fsearch-takeover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let folder = d.join("restored");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("f.txt"), "x").unwrap();
+        std::fs::write(d.join(SKIPPED), [folder.as_os_str().as_bytes(), b"\n"].concat()).unwrap();
+        let (s, rx) = owner(&d, Index::build(above(&d), 100, 0, b"/h"));
+        s.owner.store(false, Ordering::Relaxed);
+        let looping = s.clone();
+        std::thread::spawn(move || apply_loop(&looping, rx));
+        // The old owner wrote under the data dir: the follower checks for it at once.
+        let wrote = fsevents::Event { path: d.join("index.bin").as_os_str().as_bytes().to_vec(), flags: 0, id: 101, stream: 0 };
+        s.wake.send(vec![wrote]).unwrap();
+        let path = d.join("index.bin");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Index::saved_event_id(&path).is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = Index::load(&path).expect("saved");
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(s.owner.load(Ordering::Relaxed));
+        assert!(saved.lookup(folder.join("f.txt").as_os_str().as_bytes()).is_some(), "saved before the restoration was applied");
     }
 }

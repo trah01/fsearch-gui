@@ -8,20 +8,159 @@
 
 use rayon::Scope;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::CString;
-use std::sync::Mutex;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
 
 pub const NONE: u32 = u32::MAX;
 
-/// Folders never to open: set when the daemon runs without Full Disk
-/// Access, where opening a consent-gated folder (Downloads, Desktop, ...)
-/// pops a privacy prompt and blocks the call until someone answers it.
+/// Folders never to open: consent-gated ones when the daemon runs without
+/// Full Disk Access (opening one pops a privacy prompt and blocks the call
+/// until someone answers it). `LAZY` folders are indexed but their
+/// changes applied in batches; `SKIP` ones are never opened.
 pub static SKIP: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
 pub static EXCLUDED: std::sync::RwLock<Vec<Vec<u8>>> = std::sync::RwLock::new(Vec::new());
 
 fn excluded(path: &[u8]) -> bool {
     EXCLUDED.read().unwrap().iter().any(|root| path.starts_with(root) && (path.len() == root.len() || path.get(root.len()) == Some(&b'/')))
+}
+
+/// Churn folders whose contents are indexed like everything else, but
+/// whose changes batch until quiet (see `LazyDirs` and engine's `Lazy`).
+/// `~` is the user's home.
+#[rustfmt::skip]
+const LAZY_PREFIXES: &[&str] = &[
+    "~/.cache", "~/Library/Caches", "~/Library/Logs", "~/.Trash", "~/.npm",
+    "~/.cargo/registry", "~/.gradle/caches",
+    "~/Library/Developer/Xcode/DerivedData", "~/Library/Developer/CoreSimulator",
+    "/private/var", "/private/tmp", "/Library/Caches",
+];
+
+/// Folder names lazy wherever they appear. (.git is deliberately not one:
+/// its contents feed git status refreshes and info/exclude lookups.)
+const LAZY_NAMES: &[&str] = &["node_modules", "__pycache__"];
+
+/// A folder holding a regular file with this name declares itself a cache
+/// (cargo writes one into target/): lazy wherever it is.
+const CACHE_TAG: &[u8] = b"CACHEDIR.TAG";
+
+/// The folders whose changes are applied lazily, learned from the
+/// defaults and from CACHEDIR.TAG files found while crawling.
+/// FSEARCH_NO_LAZY turns the defaults off.
+pub static LAZY: std::sync::OnceLock<LazyDirs> = std::sync::OnceLock::new();
+
+pub struct LazyDirs {
+    /// Absolute paths (normalized, no trailing '/').
+    prefixes: Vec<Vec<u8>>,
+    /// Basenames lazy wherever they appear ("node_modules").
+    names: Vec<Vec<u8>>,
+    /// Folders found holding a CACHEDIR.TAG, in crawl or live listings.
+    pub cachedir: RwLock<HashSet<Vec<u8>>>,
+    /// What `cachedir` held after its last prune.
+    kept: AtomicUsize,
+    /// CACHEDIR.TAG marking is on (off with the defaults).
+    cache_dirs: bool,
+}
+
+/// The set is not pruned on growth below twice this.
+const PRUNE_MIN: usize = 1024;
+
+/// `p` as an absolute normalized path: `~` and bare names are home-relative.
+pub(crate) fn expand(p: &[u8], home: &[u8]) -> Vec<u8> {
+    let p = match p.strip_prefix(b"~") {
+        Some(rest) => [home, rest].concat(),
+        None if p.starts_with(b"/") => p.to_vec(),
+        None => crate::live::join(home, p),
+    };
+    crate::live::normalize(&p)
+}
+
+impl LazyDirs {
+    /// The lazy set: the defaults above, unless `no_lazy` (FSEARCH_NO_LAZY).
+    pub fn build(home: &[u8], no_lazy: bool) -> LazyDirs {
+        LazyDirs {
+            prefixes: if no_lazy { Vec::new() } else { LAZY_PREFIXES.iter().map(|p| expand(p.as_bytes(), home)).collect() },
+            names: if no_lazy { Vec::new() } else { LAZY_NAMES.iter().map(|n| n.as_bytes().to_vec()).collect() },
+            cachedir: RwLock::new(HashSet::new()),
+            kept: AtomicUsize::new(0),
+            cache_dirs: !no_lazy,
+        }
+    }
+
+    /// Anything lazy at all: if not, LAZY stays unset.
+    pub fn used(&self) -> bool {
+        !self.prefixes.is_empty() || !self.names.is_empty() || self.cache_dirs
+    }
+
+    /// Learn the CACHEDIR.TAG folders `idx` already holds: a restart loads
+    /// an index rather than crawling, and listings are the only other way
+    /// a tagged folder is learned.
+    pub fn seed(&self, idx: &crate::index::Index) {
+        if self.cache_dirs {
+            self.cachedir.write().unwrap().extend(idx.holding(CACHE_TAG));
+        }
+    }
+
+    /// Remember a tagged folder. A folder deleted whole is never listed to
+    /// be forgotten, and compaction may be far off: once the set has
+    /// doubled since the last prune it prunes itself.
+    fn learn(&self, path: &[u8]) {
+        let n = {
+            let mut set = self.cachedir.write().unwrap();
+            set.insert(path.to_vec());
+            set.len()
+        };
+        if n > 2 * self.kept.load(Ordering::Relaxed).max(PRUNE_MIN) {
+            self.prune();
+        }
+    }
+
+    /// Forget CACHEDIR dirs whose tag file is gone: a folder that lost its
+    /// tag (or was deleted) stops being a lazy unit. Costly — compaction
+    /// calls this, and `learn` as the set doubles.
+    pub fn prune(&self) {
+        let mut set = self.cachedir.write().unwrap();
+        set.retain(|p| {
+            let tag = [p.as_slice(), b"/", CACHE_TAG].concat();
+            std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&tag)).is_ok_and(|m| m.is_file())
+        });
+        self.kept.store(set.len(), Ordering::Relaxed);
+    }
+
+    /// The unit a lazy path's changes batch under, as its length within
+    /// `path`: a lazy prefix plus one more component (the prefix itself
+    /// when the event is on it), else the topmost lazy-name or CACHEDIR
+    /// dir on the path.
+    pub fn unit(&self, path: &[u8]) -> Option<usize> {
+        for p in &self.prefixes {
+            if path.starts_with(p.as_slice()) && (path.len() == p.len() || path[p.len()] == b'/') {
+                if path.len() == p.len() {
+                    return Some(p.len());
+                }
+                let r = &path[p.len() + 1..];
+                return Some(match r.iter().position(|&b| b == b'/') {
+                    Some(i) => p.len() + 1 + i,
+                    None => path.len(),
+                });
+            }
+        }
+        let set = self.cachedir.read().unwrap();
+        let mut i = 0usize;
+        while i < path.len() {
+            let start = if path[i] == b'/' { i + 1 } else { i };
+            if start >= path.len() {
+                break;
+            }
+            let end = path[start..].iter().position(|&b| b == b'/').map_or(path.len(), |p| start + p);
+            if self.names.iter().any(|n| &path[start..end] == n.as_slice()) || (!set.is_empty() && set.contains(&path[..end])) {
+                return Some(end);
+            }
+            i = end;
+        }
+        None
+    }
 }
 
 /// Folders a scan was refused (EPERM): without Full Disk Access macOS also
@@ -69,7 +208,25 @@ pub fn blocked(path: &[u8]) -> bool {
     if path == b"/Volumes" || path.starts_with(b"/Volumes/") {
         return true;
     }
-    SKIP.get().is_some_and(|v| v.iter().any(|s| path.starts_with(s) && (path.len() == s.len() || path[s.len()] == b'/')))
+    SKIP.get().is_some_and(|v| v.iter().any(|s| path.starts_with(s.as_slice()) && (path.len() == s.len() || path[s.len()] == b'/')))
+}
+
+/// A folder holding a regular file named CACHEDIR.TAG is a cache wherever
+/// it sits: remember it so its changes are applied lazily — and forget it
+/// the day a listing of it no longer holds the tag.
+fn learn_cachedir(path: Option<&[u8]>, l: &Listing) {
+    if !LAZY.get().is_some_and(|s| s.cache_dirs) {
+        return;
+    }
+    let tagged =
+        l.ents.iter().any(|e| e.kind & 3 == KIND_FILE && &l.names[e.name_off as usize..e.name_off as usize + e.name_len as usize] == CACHE_TAG);
+    let Some(p) = path else { return };
+    let set = &LAZY.get().unwrap().cachedir;
+    if tagged {
+        LAZY.get().unwrap().learn(p);
+    } else if set.read().unwrap().contains(p) {
+        set.write().unwrap().remove(p);
+    }
 }
 
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
@@ -158,9 +315,10 @@ fn scan_with(root: &[u8], threads: usize, mode: ScanMode) -> std::io::Result<Vec
     }
     let fd = if blocked { -1 } else { CString::new(root).map_or(-1, |c| unsafe { libc::open(c.as_ptr(), OPEN_DIR) }) };
     if mode == ScanMode::Folder && fd < 0 { return Err(std::io::Error::last_os_error()); }
-    // Paths are only tracked when there is something to skip. The internal
-    // index never descends into /Volumes, so a mounted disk's folders are
-    // not tracked for it (the disk has its own index).
+    // Paths are only tracked when there is something to skip or to learn
+    // (a CACHEDIR.TAG needs its folder's path). The internal index never
+    // descends into /Volumes, so a mounted disk's folders are not tracked
+    // for it (the disk has its own index).
     let path = match mode {
         ScanMode::Folder | ScanMode::External => Some(root.to_vec()),
         ScanMode::Disk => tracked_path(root, false),
@@ -175,6 +333,7 @@ fn scan_with(root: &[u8], threads: usize, mode: ScanMode) -> std::io::Result<Vec
             unsafe { libc::close(fd) };
             return Err(error);
         }
+        learn_cachedir(path.as_deref(), &l);
     }
     // A folder holding no folder (most new ones) needs no pool: its threads
     // cost ~120 us of CPU a scan, most of what a burst of new folders costs.
@@ -216,8 +375,11 @@ pub fn list_one(path: &[u8]) -> Option<Listing> {
     }
     let mut l = Listing { id: 0, names: Vec::new(), ents: Vec::new() };
     if !list_into(path, &mut l) {
+        // Gone, or no longer a folder: it holds no tag now.
+        learn_cachedir(Some(path), &Listing::default());
         return None;
     }
+    learn_cachedir(Some(path), &l);
     for e in &mut l.ents {
         e.kind &= !MAYBE_EMPTY;
     }
@@ -257,6 +419,7 @@ fn finish_dir<'s>(s: &Scope<'s>, fd: i32, path: Option<Vec<u8>>, id: u32, ctx: &
         yield_to_searches();
     }
     list_fd(fd, &mut l);
+    learn_cachedir(path.as_deref(), &l);
     descend(s, fd, path, l, ctx);
 }
 
@@ -396,7 +559,7 @@ fn tracked_path(path: &[u8], disk: bool) -> Option<Vec<u8>> {
     // What the internal crawl skips for want of access is not recorded below
     // /Volumes: an unmounted disk's folders there are never opened.
     let track = |p: &[u8]| !disk || !p.starts_with(b"/Volumes/");
-    (SKIP.get().is_some_and(|v| !v.is_empty()) || !EXCLUDED.read().unwrap().is_empty() || path == b"/" || path == b"/Volumes").then(|| path.to_vec()).filter(|_| track(path))
+    (SKIP.get().is_some_and(|v| !v.is_empty()) || LAZY.get().is_some() || !EXCLUDED.read().unwrap().is_empty() || path == b"/" || path == b"/Volumes").then(|| path.to_vec()).filter(|_| track(path))
 }
 
 fn blocked_scan(path: &[u8], mode: ScanMode) -> bool {
@@ -554,4 +717,172 @@ fn parse_entry(b: &[u8], l: &mut Listing) {
     }
     l.ents.push(RawEnt { name_off: l.names.len() as u32, name_len: name.len() as u16, kind, size, mtime, child: NONE });
     l.names.extend_from_slice(name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// Lazy units: a lazy prefix plus one component (the prefix itself
+    /// when the event is on it), the topmost lazy-name or CACHEDIR dir,
+    /// and nothing at all for ordinary paths.
+    #[test]
+    fn lazy_units() {
+        let s = LazyDirs::build(b"/home/u", false);
+        fn unit<'a>(s: &LazyDirs, p: &'a [u8]) -> Option<&'a [u8]> {
+            s.unit(p).map(|n| &p[..n])
+        }
+        assert_eq!(unit(&s, b"/private/var/folders/zz/x"), Some(&b"/private/var/folders"[..]));
+        assert_eq!(unit(&s, b"/private/var"), Some(&b"/private/var"[..]));
+        assert_eq!(unit(&s, b"/home/u/.cache/foo/deep"), Some(&b"/home/u/.cache/foo"[..]));
+        assert_eq!(unit(&s, b"/a/b/node_modules/c/d"), Some(&b"/a/b/node_modules"[..]));
+        assert_eq!(unit(&s, b"/a/b/node_modules"), Some(&b"/a/b/node_modules"[..]));
+        assert_eq!(unit(&s, b"/x/__pycache__/m"), Some(&b"/x/__pycache__"[..]));
+        // .git is not lazy: git status refreshes read its entries.
+        assert_eq!(unit(&s, b"/a/b/.git/x"), None);
+        assert!(unit(&s, b"/usr/lib").is_none() && unit(&s, b"/home/u/Documents/x").is_none());
+        // A name inside a lazy prefix: the prefix unit (topmost) wins.
+        assert_eq!(unit(&s, b"/private/var/x/node_modules/y"), Some(&b"/private/var/x"[..]));
+        // A name nested in a name: the outer one is the unit.
+        assert_eq!(unit(&s, b"/a/node_modules/x/node_modules/y"), Some(&b"/a/node_modules"[..]));
+        // A learned CACHEDIR dir, and the topmost one of two.
+        s.cachedir.write().unwrap().insert(b"/cc/target".to_vec());
+        s.cachedir.write().unwrap().insert(b"/cc/target/inner".to_vec());
+        assert_eq!(unit(&s, b"/cc/target/deep/d"), Some(&b"/cc/target"[..]));
+        assert_eq!(unit(&s, b"/cc/target"), Some(&b"/cc/target"[..]));
+        assert_eq!(unit(&s, b"/cc/other"), None);
+        // FSEARCH_NO_LAZY: nothing is lazy.
+        let s = LazyDirs::build(b"/home/u", true);
+        assert!(!s.used() && s.unit(b"/home/u/.cache/x").is_none() && s.unit(b"/a/node_modules/x").is_none());
+    }
+
+    /// A scan over a temp tree: CACHEDIR.TAG and node_modules children
+    /// are indexed (nothing is skipped), and the tagged folder is learned.
+    #[test]
+    fn lazy_dirs_index_their_children() {
+        // Under the ignored target/, not the temp dir: /var is a symlink
+        // (O_NOFOLLOW_ANY refuses it) and /private/var a lazy prefix.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("fsearch-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("cache/deep")).unwrap();
+        std::fs::write(root.join("cache/CACHEDIR.TAG"), b"tag").unwrap();
+        std::fs::write(root.join("cache/deep/f.rs"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("proj/node_modules/pkg")).unwrap();
+        std::fs::write(root.join("proj/node_modules/pkg/index.js"), b"x").unwrap();
+        std::fs::write(root.join("proj/app.rs"), b"x").unwrap();
+        // SKIP/LAZY are per-process OnceLocks; this config also carries
+        // the engine tests' prefix so whichever set wins keeps theirs.
+        let _ = SKIP.set(vec![b"/nonexistent-fsearch-skip".to_vec()]);
+        let _ = LAZY.set(LazyDirs::build(b"/h", false));
+        let r = root.to_str().unwrap().as_bytes();
+        let ls = scan(r, 2);
+        let mut paths = Vec::new();
+        crate::live::for_each_path(&ls, r, |p, _| paths.push(p));
+        let has = |suffix: &[u8]| paths.iter().any(|p| p.ends_with(suffix));
+        assert!(has(b"/CACHEDIR.TAG") && has(b"/deep") && has(b"/index.js") && has(b"/app.rs"));
+        // The tagged folder was learned: paths beneath it are lazy.
+        let tagged = [r, b"/cache"].concat();
+        assert!(LAZY.get().unwrap().cachedir.read().unwrap().contains(&tagged.to_vec()));
+        assert_eq!(LAZY.get().unwrap().unit(&[tagged.as_slice(), b"/x"].concat()), Some(tagged.len()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A restart loads an index rather than crawling: the folders it holds
+    /// a CACHEDIR.TAG file in are cache dirs from the start (a folder
+    /// merely named so is not).
+    #[test]
+    fn cachedir_is_seeded_from_an_index() {
+        let ent = |off: usize, len: usize, kind, child| RawEnt { name_off: off as u32, name_len: len as u16, kind, size: 0, mtime: 0, child };
+        let tag = CACHE_TAG.len();
+        let ls = vec![
+            Listing { id: 0, names: b"pq".to_vec(), ents: vec![ent(0, 1, KIND_DIR, 1), ent(1, 1, KIND_DIR, 2)] },
+            Listing { id: 1, names: b"target".to_vec(), ents: vec![ent(0, 6, KIND_DIR, 3)] },
+            Listing { id: 2, names: CACHE_TAG.to_vec(), ents: vec![ent(0, tag, KIND_DIR, 4)] },
+            Listing { id: 3, names: [CACHE_TAG, b"debug"].concat(), ents: vec![ent(0, tag, KIND_FILE, NONE), ent(tag, 5, KIND_DIR, 5)] },
+            Listing { id: 4, ..Default::default() },
+            Listing { id: 5, ..Default::default() },
+        ];
+        let s = LazyDirs::build(b"/h", false);
+        s.seed(&crate::index::Index::build(ls, 0, 0, b"/h"));
+        assert_eq!(*s.cachedir.read().unwrap(), HashSet::from([b"/p/target".to_vec()]));
+        assert_eq!(s.unit(b"/p/target/debug/x"), Some(b"/p/target".len()));
+        assert_eq!(s.unit(b"/q/CACHEDIR.TAG/x"), None);
+        // With the defaults off, nothing is learned.
+        let s = LazyDirs::build(b"/h", true);
+        s.seed(&crate::index::Index::build(
+            vec![Listing { id: 0, names: CACHE_TAG.to_vec(), ents: vec![ent(0, tag, KIND_FILE, NONE)] }],
+            0,
+            0,
+            b"/h",
+        ));
+        assert!(s.cachedir.read().unwrap().is_empty());
+    }
+
+    /// A tagged folder that is gone (a failed listing) is forgotten at
+    /// once, rather than kept until a compaction prunes it.
+    #[test]
+    fn cachedir_gone_is_forgotten() {
+        let _ = LAZY.set(LazyDirs::build(b"/h", false));
+        let gone = b"/nonexistent-fsearch-cachedir".to_vec();
+        LAZY.get().unwrap().cachedir.write().unwrap().insert(gone.clone());
+        assert!(list_one(&gone).is_none());
+        assert!(!LAZY.get().unwrap().cachedir.read().unwrap().contains(&gone));
+    }
+
+    /// Tagged folders deleted whole (their parent's listing alone says so)
+    /// are never listed to be forgotten: unique ones created and deleted
+    /// over and over, with compaction far off, may not pile up for good.
+    #[test]
+    fn cachedir_set_stays_bounded() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("fsearch-bound-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("CACHEDIR.TAG"), b"tag").unwrap();
+        let s = LazyDirs::build(b"/h", false);
+        s.learn(root.to_str().unwrap().as_bytes());
+        for i in 0..5000 {
+            s.learn(format!("/nonexistent-fsearch-bound/{i}").as_bytes());
+        }
+        let (n, kept) = (s.cachedir.read().unwrap().len(), s.cachedir.read().unwrap().contains(root.to_str().unwrap().as_bytes()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(n <= 2048, "{n} folders held, nearly all gone");
+        assert!(kept, "a tagged folder that is there was forgotten");
+    }
+
+    /// A folder whose listing loses its CACHEDIR.TAG is forgotten (and one
+    /// that gains it is learned); `prune` drops tags gone from disk.
+    #[test]
+    fn cachedir_is_forgotten() {
+        let s = LazyDirs::build(b"/h", false);
+        let mut l = Listing {
+            id: 0,
+            names: b"CACHEDIR.TAG".to_vec(),
+            ents: vec![RawEnt { name_off: 0, name_len: 12, kind: KIND_FILE, size: 0, mtime: 0, child: NONE }],
+        };
+        // Learned when the tag is listed, forgotten when it isn't.
+        let _ = LAZY.set(LazyDirs::build(b"/h", false));
+        learn_cachedir(Some(b"/x"), &l);
+        assert!(LAZY.get().unwrap().cachedir.read().unwrap().contains(b"/x".as_slice()));
+        l.ents.clear();
+        learn_cachedir(Some(b"/x"), &l);
+        assert!(!LAZY.get().unwrap().cachedir.read().unwrap().contains(b"/x".as_slice()));
+        // prune() keeps a tag that exists and drops one that is gone.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("fsearch-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("CACHEDIR.TAG"), b"tag").unwrap();
+        let p = root.to_str().unwrap().as_bytes().to_vec();
+        s.cachedir.write().unwrap().insert(p.clone());
+        s.cachedir.write().unwrap().insert(b"/gone".to_vec());
+        s.prune();
+        {
+            let set = s.cachedir.read().unwrap();
+            assert!(set.contains(&p) && !set.contains(b"/gone".as_slice()));
+        }
+        std::fs::remove_file(root.join("CACHEDIR.TAG")).unwrap();
+        s.prune();
+        assert!(s.cachedir.read().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

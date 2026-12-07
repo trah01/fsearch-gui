@@ -415,8 +415,8 @@ impl Segment {
         }
         let mut dead = vec![0u64; ndocs.div_ceil(64)];
         if let Ok(b) = std::fs::read(dead_path(dir, id)) {
-            for (w, c) in dead.iter_mut().zip(b.chunks_exact(8)) {
-                *w = u64::from_le_bytes(c.try_into().unwrap());
+            for (w, c) in dead.iter_mut().zip(b.as_chunks::<8>().0) {
+                *w = u64::from_le_bytes(*c);
             }
             // (Bits past the last doc: a corrupt file.)
             if let Some(w) = dead.last_mut().filter(|_| !ndocs.is_multiple_of(64)) {
@@ -597,12 +597,12 @@ fn content_hash(b: &[u8]) -> u64 {
         let x = [word(w, 0), word(w, 1), word(w, 2), word(w, 3)];
         s = [mix(x[0] ^ K[0], x[1] ^ s[0]), mix(x[1] ^ K[1], x[0] ^ s[1]), mix(x[2] ^ K[2], x[3] ^ s[2]), mix(x[3] ^ K[3], x[2] ^ s[3])];
     };
-    let mut blocks = b.chunks_exact(32);
-    for w in &mut blocks {
+    let (blocks, rem) = b.as_chunks::<32>();
+    for w in blocks {
         step(w);
     }
     let mut last = [0u8; 32];
-    last[..blocks.remainder().len()].copy_from_slice(blocks.remainder());
+    last[..rem.len()].copy_from_slice(rem);
     step(&last);
     mix(mix(s[0] ^ K[1], s[2] ^ K[2]) ^ s[1], s[3] ^ K[0])
 }
@@ -995,7 +995,10 @@ pub fn build_segment(dir: &Path, id: u64, docs: &Docs, range: std::ops::Range<us
             let mut ahead = std::collections::VecDeque::new();
             for i in run.clone() {
                 while ahead.len() <= AHEAD && i + ahead.len() < run.end {
-                    ahead.push_back(open_ahead(docs.path(i + ahead.len())));
+                    let j = i + ahead.len();
+                    // An empty file can't match a grep, so it isn't opened; it is
+                    // still a document, so that recovery after lost events sees it grow.
+                    ahead.push_back((docs.items[j].2 > 0).then(|| open_ahead(docs.path(j))).flatten());
                 }
                 buf.clear();
                 let text = (ahead.pop_front().flatten())
@@ -4746,6 +4749,57 @@ mod tests {
     /// The lines of `buf` a grep shows.
     fn lines(g: &Grep, buf: &[u8]) -> Vec<(usize, String)> {
         matches_in(g, b"/f", buf, false).map_or(Vec::new(), |f| f.lines)
+    }
+
+    /// A zero-byte file is a document like any other (its recorded size is
+    /// what lets a recovery after lost events see it grow), but not opened.
+    #[test]
+    fn zero_byte_files_stay_documents() {
+        let want_for = |size: u64| {
+            let dir = |id: u32, name: &[u8], child: u32| Listing {
+                id,
+                names: name.to_vec(),
+                ents: vec![RawEnt { name_off: 0, name_len: name.len() as u16, kind: KIND_DIR, size: 0, mtime: 0, child }],
+            };
+            let names = b"empty.txtfull.txt".to_vec();
+            let ents = vec![
+                RawEnt { name_off: 0, name_len: 9, kind: KIND_FILE, size, mtime: 1, child: crate::walk::NONE },
+                RawEnt { name_off: 9, name_len: 8, kind: KIND_FILE, size: 3, mtime: 1, child: crate::walk::NONE },
+            ];
+            let idx = crate::index::Index::build(vec![dir(0, b"t", 1), dir(1, b"d", 2), Listing { id: 2, names, ents }], 0, 0, b"/t/d");
+            let live = Live::new(idx);
+            let want = wanted(&live, b"/t", b"/t/d", true);
+            (0..want.len()).map(|i| want.path(i).to_vec()).collect::<Vec<_>>()
+        };
+        assert_eq!(want_for(0), want_for(3));
+        assert_eq!(want_for(0), vec![b"/t/d/empty.txt".to_vec(), b"/t/d/full.txt".to_vec()]);
+    }
+
+    /// A file recorded as empty isn't opened for indexing, so whatever it
+    /// holds now is not found; but it is a document, and a recovery after
+    /// lost events (an in-place write changes no folder's mtime) sees that
+    /// it grew.
+    #[test]
+    fn empty_file_is_not_opened_but_its_growth_is_seen() {
+        let d = std::env::temp_dir().join(format!("fsearch-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Real, as the index holds paths: files are opened refusing links.
+        let d = d.canonicalize().unwrap();
+        let p = d.join("grew.txt");
+        std::fs::write(&p, "needle\n").unwrap();
+        let mut docs = Docs::default();
+        docs.push(p.as_os_str().as_bytes(), 0, 1);
+        let mut c = Content::open(d.join("idx"));
+        let id = c.alloc_id();
+        c.push(build_segment(&c.dir, id, &docs, 0..1).unwrap());
+        let mut g = Grep::new("needle", GrepMode::Literal).unwrap();
+        g.budget = None;
+        let found = c.search(&g, &Query::parse("", "/h").unwrap()).files.len();
+        let changed = c.changed_dirs(u32::MAX);
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(found, 0, "opened");
+        assert_eq!(changed, vec![d.as_os_str().as_bytes().to_vec()]);
     }
 
     /// `$` ends a line before a \r\n as before a \n.
